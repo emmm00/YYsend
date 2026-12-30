@@ -445,6 +445,35 @@ done
 
     private fun suOut(cmd: String, timeoutSec: Long = 60): String = suLines(cmd, timeoutSec).joinToString("\n").trim()
 
+    /** 读取路径当前的 SELinux 上下文（如 u:object_r:app_data_file:s0:c224,c256,c512,c768）；失败返回空串。 */
+    private fun selinuxContext(path: String): String {
+        val out = suOut("ls -dZ ${q(path)} 2>/dev/null")
+        return Regex("u:object_r:[^\\s]+").find(out)?.value ?: ""
+    }
+
+    /**
+     * 恢复后修正属主 / 权限 / SELinux 上下文。
+     * 关键：内部数据必须使用 app_data_file + 当前应用 uid 的 MCS 类别（如 s0:c224,c256,c512,c768），
+     * 否则文件会落在 system_data_file 上下文里，应用打开自己的数据库/文件报 EACCES 直接闪退。
+     * 之前在 /proc/1/root/... 路径上调用 restorecon 实际不生效，这里改用 chcon -R 显式设置。
+     */
+    private fun fixRestoreOwnership(target: String, uid: String, ctx: String) {
+        suOut("chown -R $uid:$uid ${q(target)} 2>/dev/null; " +
+            "if [ -d ${q(target)} ]; then chmod 771 ${q(target)} 2>/dev/null; fi", 180)
+        val candidates = ArrayList<String>()
+        if (ctx.isNotBlank() && !ctx.contains("system_data_file") && !ctx.contains("unlabeled")) candidates.add(ctx)
+        val cat = (uid.toIntOrNull() ?: 10000) - 10000
+        candidates.add("u:object_r:app_data_file:s0:c$cat,c256,c512,c768")
+        candidates.add("u:object_r:app_data_file:s0")
+        for (c in candidates) {
+            val (rc, _) = suRunFull("chcon -R ${q(c)} ${q(target)} 2>/dev/null", 180)
+            if (rc == 0) {
+                Log.i(TAG, "restore context applied to $target: $c")
+                break
+            }
+        }
+    }
+
     private fun suStream(cmd: String): Process = ProcessBuilder("su", "-c", cmd).redirectErrorStream(false).start()
 
     @Volatile private var bbResolved = false
@@ -917,6 +946,7 @@ done
                 }
 
                 val uid = suOut("stat -c %u /proc/1/root/data/user/0/${p.packageName}").trim().ifBlank { "0" }
+                val internalCtx = "u:object_r:app_data_file:s0:c${(uid.toIntOrNull() ?: 10000) - 10000},c256,c512,c768"
 
                 // 内部数据 / 设备数据 / 外部数据 / OBB
                 val types = listOf(
@@ -927,8 +957,14 @@ done
                 )
                 val shardsMeta = p.meta?.optJSONObject("shards")
                 val typeSizes = p.meta?.optJSONObject("typeSizes")
+                val extDataCtx = selinuxContext("/storage/emulated/0/Android/data/${p.packageName}")
+                    .ifBlank { selinuxContext("/storage/emulated/0/Android/data") }.ifBlank { "u:object_r:fuse:s0" }
+                val extObbCtx = selinuxContext("/storage/emulated/0/Android/obb/${p.packageName}")
+                    .ifBlank { selinuxContext("/storage/emulated/0/Android/obb") }.ifBlank { "u:object_r:fuse:s0" }
                 for ((type, target, parent) in types) {
                     val it = item(p, type)
+                    // 清空旧数据之前先取一下原来正确的上下文（供 data/obb 等复用）；内部数据始终用当前应用 uid 对应的上下文。
+                    val oldCtx = selinuxContext(target)
                     if (type == "user" || type == "user_de") {
                         // 目标目录先清空，避免旧数据残留
                         suOut("rm -rf ${q(target)}", 60)
@@ -938,10 +974,12 @@ done
                     val ok = restoreType(snapPath, type, parent, it, cacheDir, cnt, expect)
                     if (ok) {
                         it.state = "DONE"
-                        if (type == "user" || type == "user_de" || type == "data") {
-                            suOut("chown -R $uid:$uid ${q(target)} 2>/dev/null; restorecon -RF ${q(target)} 2>/dev/null; " +
-                                "if [ -d ${q(target)} ]; then chmod 771 ${q(target)} 2>/dev/null; fi", 120)
+                        val ctx = when (type) {
+                            "user", "user_de" -> if (oldCtx.contains("app_data_file")) oldCtx else internalCtx
+                            "data" -> extDataCtx
+                            else -> extObbCtx
                         }
+                        fixRestoreOwnership(target, uid, ctx)
                     } else {
                         it.state = "SKIP"
                     }
