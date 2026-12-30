@@ -700,6 +700,64 @@ func (a *app) backupRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]any{"ok": true, "groups": groups})
 	})
 
+	// ---- 删除某个备份批次 ----
+	mux.HandleFunc("/api/backup/snapshots/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			httpErr(w, http.StatusMethodNotAllowed, "POST only")
+			return
+		}
+		var in struct {
+			PackageName string `json:"packageName"`
+			Timestamp   int64  `json:"timestamp"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			httpErr(w, 400, err.Error())
+			return
+		}
+		in.PackageName = strings.TrimSpace(in.PackageName)
+		if in.PackageName == "" || in.Timestamp <= 0 {
+			httpErr(w, 400, "缺少要删除的备份信息")
+			return
+		}
+		if ok, _ := regexp.MatchString(`^[A-Za-z0-9_.]+$`, in.PackageName); !ok {
+			httpErr(w, 400, "包名不合法")
+			return
+		}
+		a.yyMu.Lock()
+		defer a.yyMu.Unlock()
+		// 有备份/恢复任务在跑时先拒绝，避免正在读写的分片被删掉。
+		if _, _, err := a.yyEnsure(false); err == nil {
+			if job, jerr := a.yyHTTP(http.MethodGet, "/yy/job", nil, 10*time.Second); jerr == nil {
+				if st, _ := job["state"].(string); st == "running" {
+					httpErr(w, 409, "备份/恢复任务进行中，请等任务结束后再删除")
+					return
+				}
+			}
+		}
+		a.mu.Lock()
+		dir := a.cfg.BackupRepo.Dir
+		a.mu.Unlock()
+		root := filepath.Join(dir, "nbackup")
+		pkgDir := filepath.Join(root, in.PackageName)
+		snapDir := filepath.Join(pkgDir, fmt.Sprintf("%d", in.Timestamp))
+		rel, rerr := filepath.Rel(root, snapDir)
+		if rerr != nil || strings.HasPrefix(rel, "..") || strings.Contains(rel, ".."+string(filepath.Separator)) {
+			httpErr(w, 400, "备份路径不合法")
+			return
+		}
+		if fi, serr := os.Stat(snapDir); serr != nil || !fi.IsDir() {
+			httpErr(w, 404, "这个备份不存在，可能已经被删除了")
+			return
+		}
+		if err := os.RemoveAll(snapDir); err != nil {
+			httpErr(w, 500, "删除失败："+err.Error())
+			return
+		}
+		// 如果该应用下已经没有任何备份，顺手清掉空的包名目录
+		_ = os.Remove(pkgDir)
+		writeJSON(w, map[string]any{"ok": true})
+	})
+
 	// ---- 开始备份 ----
 	mux.HandleFunc("/api/backup/start", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

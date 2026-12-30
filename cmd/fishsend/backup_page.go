@@ -68,6 +68,8 @@ input[readonly]{color:var(--ink2);background:#0c121b}
 .row .t1{font-size:13.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row .t2{font-size:11.5px;color:var(--ink4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .row .rt{font-size:11.5px;color:var(--ink3);white-space:nowrap;flex:none;text-align:right}
+.row .delb{flex:none;height:28px;padding:0 10px;font-size:12px;color:#ff9aa3;border:1px solid rgba(255,93,108,.35);background:transparent;border-radius:8px;cursor:pointer;margin-right:4px}
+.row .delb:hover{background:rgba(255,93,108,.12);border-color:rgba(255,93,108,.65)}
 .empty{padding:36px 14px;text-align:center;color:var(--ink4);font-size:12.5px;line-height:1.8}
 .histrow{cursor:default}
 .hkind{flex:none;min-width:38px;text-align:center;font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:7px}
@@ -480,7 +482,7 @@ function rowClick(kind, ev){
 }
 function beginMarquee(kind, ev){
   if(ev.button !== 0) return;
-  if(ev.target && ev.target.tagName === 'INPUT') return;
+  if(ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'BUTTON' || (ev.target.closest && ev.target.closest('button')))) return;
   var box = $(kind === 'apps' ? 'appList' : 'snapList');
   var src = kind === 'apps' ? S.selApps : S.selSnaps;
   var base = {};
@@ -679,12 +681,27 @@ function renderSnaps(){
           iconHtml(g) +
           '<div class="meta"><div class="t1">' + esc(g.label || g.packageName) + (g.note ? ' <span style="color:#7f8fa4">· ' + esc(g.note) + '</span>' : '') + '</div>' +
           '<div class="t2">' + esc(t2) + '</div></div>' +
+          '<button class="delb" data-del="' + esc(k) + '" title="删除这个备份">删除</button>' +
           '<div class="rt">' + fmtBytes(g.sizeBytes) + '<br>' + esc((g.types || []).length ? (g.types || []).map(typeName).join('、') : (g.snapshotCount + ' 个快照')) + '</div></div>';
       }
       box.innerHTML = h;
     }
   }
   updateSnapFooter();
+}
+function deleteBackupByKey(k){
+  var g = null;
+  for(var i=0;i<S.snaps.length;i++){ if(snapKey(S.snaps[i]) === k){ g = S.snaps[i]; break; } }
+  if(!g) return;
+  if(!confirm('确定删除「' + (g.label || g.packageName) + '」在 ' + fmtTime(g.timestamp) + ' 的备份吗？\n删除后电脑上的备份文件会一起移除，无法恢复。')) return;
+  api('POST', '/api/backup/snapshots/delete', { packageName: g.packageName, timestamp: g.timestamp }, 120000).then(function(){
+    delete S.selSnaps[k];
+    S.snaps = S.snaps.filter(function(x){ return snapKey(x) !== k; });
+    renderSnaps();
+    toast('已删除备份', 'good');
+  }).catch(function(e){
+    toast((e && e.message) || '删除失败', 'bad');
+  });
 }
 function loadSnaps(){
   if(S.busySnaps) return;
@@ -700,7 +717,11 @@ function loadSnaps(){
     S.busySnaps = false; b.disabled = false; b.textContent = '刷新列表';
   });
 }
-$('snapList').addEventListener('click', function(ev){ rowClick('snaps', ev); });
+$('snapList').addEventListener('click', function(ev){
+  var db = ev.target && ev.target.closest ? ev.target.closest('[data-del]') : null;
+  if(db){ ev.stopPropagation(); deleteBackupByKey(db.getAttribute('data-del')); return; }
+  rowClick('snaps', ev);
+});
 $('snapList').addEventListener('mousedown', function(ev){ beginMarquee('snaps', ev); });
 $('snapSearch').addEventListener('input', function(){ S.snapQuery = this.value; renderSnaps(); });
 $('btnSnapInv').addEventListener('click', function(){
