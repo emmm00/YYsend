@@ -1,0 +1,25 @@
+# Build outputs / binaries
+dist/
+out/
+*.exe
+*.apk
+*.dll
+*.pdb
+*.test
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/**/build/
+android/tmp_*.kt
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Local runtime data / logs
+fishsend.json
+fishsend-history.json
+*.log
+*.tmp
