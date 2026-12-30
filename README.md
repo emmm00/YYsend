@@ -80,6 +80,8 @@ pwsh -NoProfile -File tools/build-android.ps1
 
 ## 使用说明
 
+> 面向普通用户的完整纯文本操作指南：[docs/使用说明.txt](docs/使用说明.txt)。
+
 1. 电脑运行 `YYsend.exe`，界面有「传输文件」「电脑备份」两个一级页面。
 2. 手机安装 `YYsend.apk`；首次启动按提示授予通知、**所有文件访问**权限（用于把接收的文件保存到公共目录 `Download/yysend`）。备份功能需要 root（KernelSU / Magisk / APatch），首次使用需在 root 管理器里给 YYsend 打开超级用户开关。
 3. **文件传输**：两端在同一局域网会自动发现；使用 USB 通道时，需要开启手机的 USB 调试并连接到电脑（电脑端会自动建立 `adb reverse` 反向隧道）。
