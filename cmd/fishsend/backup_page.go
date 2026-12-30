@@ -347,8 +347,11 @@ function refreshState(){
     var now = Date.now();
     if(S._hb && now > S._hb.t + 300){
       var dt = (now - S._hb.t) / 1000;
-      S._hbOut = Math.max(0, ((hub.bytesOut || 0) - S._hb.out) / dt);
-      S._hbIn = Math.max(0, ((hub.bytesIn || 0) - S._hb.in) / dt);
+      var o = Math.max(0, ((hub.bytesOut || 0) - S._hb.out) / dt);
+      var i = Math.max(0, ((hub.bytesIn || 0) - S._hb.in) / dt);
+      // 做一点平滑，避免单次轮询的突发流量造成速率数字乱跳/虚高。
+      S._hbOut = S._hbOut ? (S._hbOut * 0.6 + o * 0.4) : o;
+      S._hbIn = S._hbIn ? (S._hbIn * 0.6 + i * 0.4) : i;
     }
     S._hb = { t: now, out: hub.bytesOut || 0, in: hub.bytesIn || 0 };
     renderState();

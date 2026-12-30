@@ -532,7 +532,7 @@ done
                 if (suOut("test -d ${q(dataPath)} && echo yes").contains("yes")) {
                     val est = suOut("du -sb ${q(dataPath)} 2>/dev/null | cut -f1").trim().toLongOrNull() ?: 0L
                     val (n, sc) = backupDir(ctx, p, dataItem, snapPath, "user", dataPath, "/proc/1/root/data/user/$u", est)
-                    total += n; types.put("user"); typeSizes.put("user", n); if (sc > 1) shardCounts.put("user", sc)
+                    if (sc > 0) { total += n; types.put("user"); typeSizes.put("user", n); if (sc > 1) shardCounts.put("user", sc) }
                 } else { dataItem.state = "SKIP" }
 
                 // 3) 设备数据 /data/user_de/<u>/<pkg>
@@ -541,7 +541,7 @@ done
                 if (suOut("test -d ${q(dePath)} && echo yes").contains("yes")) {
                     val est = suOut("du -sb ${q(dePath)} 2>/dev/null | cut -f1").trim().toLongOrNull() ?: 0L
                     val (n, sc) = backupDir(ctx, p, deItem, snapPath, "user_de", dePath, "/proc/1/root/data/user_de/$u", est)
-                    total += n; types.put("user_de"); typeSizes.put("user_de", n); if (sc > 1) shardCounts.put("user_de", sc)
+                    if (sc > 0) { total += n; types.put("user_de"); typeSizes.put("user_de", n); if (sc > 1) shardCounts.put("user_de", sc) }
                 } else { deItem.state = "SKIP" }
 
                 // 4) 外部数据（Android/data）
@@ -550,7 +550,7 @@ done
                 if (suOut("test -d ${q(extPath)} && echo yes").contains("yes")) {
                     val est = suOut("du -sb ${q(extPath)} 2>/dev/null | cut -f1").trim().toLongOrNull() ?: 0L
                     val (n, sc) = backupDir(ctx, p, extItem, snapPath, "data", extPath, "/storage/emulated/0/Android/data", est)
-                    total += n; types.put("data"); typeSizes.put("data", n); if (sc > 1) shardCounts.put("data", sc)
+                    if (sc > 0) { total += n; types.put("data"); typeSizes.put("data", n); if (sc > 1) shardCounts.put("data", sc) }
                 } else { extItem.state = "SKIP" }
 
                 // 5) OBB
@@ -559,7 +559,7 @@ done
                 if (suOut("test -d ${q(obbPath)} && echo yes").contains("yes")) {
                     val est = suOut("du -sb ${q(obbPath)} 2>/dev/null | cut -f1").trim().toLongOrNull() ?: 0L
                     val (n, sc) = backupDir(ctx, p, obbItem, snapPath, "obb", obbPath, "/storage/emulated/0/Android/obb", est)
-                    total += n; types.put("obb"); typeSizes.put("obb", n); if (sc > 1) shardCounts.put("obb", sc)
+                    if (sc > 0) { total += n; types.put("obb"); typeSizes.put("obb", n); if (sc > 1) shardCounts.put("obb", sc) }
                 } else { obbItem.state = "SKIP" }
                 item(p, "media").state = "SKIP"
 
@@ -577,6 +577,8 @@ done
                 p.state = "ERROR"
                 j.error = t.message ?: t.javaClass.simpleName
                 Log.e(TAG, "backup ${p.packageName} failed", t)
+                // 失败时清理本次已上传到电脑的半成品分片，避免留下没有 meta.json 的孤立目录白占空间。
+                try { deleteRemote("$PREFIX/${p.packageName}/$ts") } catch (_: Throwable) {}
             }
             if (failed) j.failureCount++ else j.successCount++
         }
@@ -652,7 +654,8 @@ done
             val isDir = ft.startsWith("dir", true)
             entries.add(Triple(rel, if (isDir || ft.contains("symbolic", true)) 0L else sz, isDir))
         }
-        if (entries.isEmpty()) throw java.io.IOException("读取备份文件列表失败：${out.trim().take(160)}")
+        // 目录存在但里面是空的（例如空的 OBB 目录）：返回空分片列表，由调用方标记为「跳过」。
+        if (entries.isEmpty()) return emptyList()
         val total = entries.sumOf { it.second }
         val fileCount = entries.count { !it.third }
         // 分片要足够细：WiFi 很慢（实测约 16MB/s，USB 约 150MB/s），只把约 5% 的分片交给 WiFi，
@@ -685,9 +688,14 @@ done
     private fun backupDir(ctx: Context, p: BPkg, it: BItem, snapPath: String, type: String, target: String, parent: String, est: Long): Pair<Long, Int> {
         val ts = snapPath.substringAfterLast('/')
         val shards = buildShards(ctx, target, parent, "${p.packageName}_${ts}_$type")
+        if (shards.isEmpty()) {
+            it.state = "SKIP"; it.bytes = 0; it.progress = 0.0; it.content = ""
+            return Pair(0L, 0)
+        }
         val eps = epList()
         val agg = java.util.concurrent.atomic.AtomicLong(0)
         val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val itemT0 = System.nanoTime()
         it.state = "PROCESSING"; it.bytes = 0; it.progress = 0.0; it.content = "0 B"
         val queue = java.util.concurrent.ConcurrentLinkedQueue<Shard>(shards)
         val picker = ChannelPicker(eps, usbEndpoint)
@@ -704,7 +712,7 @@ done
                             val name = if (shards.size == 1) "$type.tar" else "$type.${sh.idx}.tar"
                             val pick = picker.pick(queue.size + 1)
                             try {
-                                val r = uploadShard(p, ts, name, sh, eps, agg, it, est, stop, pick)
+                                val r = uploadShard(p, ts, name, sh, eps, agg, it, est, stop, pick, itemT0)
                                 picker.done(pick, r.epIdx, r.bytes, r.elapsedNanos)
                             } catch (t: Throwable) {
                                 picker.release(pick)
@@ -786,14 +794,14 @@ done
         fun release(pickedIdx: Int) = synchronized(lock) { inflight[pickedIdx] = (inflight[pickedIdx] - 1).coerceAtLeast(0) }
     }
 
-    private fun uploadShard(p: BPkg, ts: String, name: String, sh: Shard, eps: List<String>, agg: java.util.concurrent.atomic.AtomicLong, it: BItem, est: Long, stop: java.util.concurrent.atomic.AtomicBoolean, start: Int): TransferOk {
+    private fun uploadShard(p: BPkg, ts: String, name: String, sh: Shard, eps: List<String>, agg: java.util.concurrent.atomic.AtomicLong, it: BItem, est: Long, stop: java.util.concurrent.atomic.AtomicBoolean, start: Int, itemT0: Long): TransferOk {
         var last: Throwable? = null
         for (attempt in eps.indices) {
             val idx = (start + attempt) % eps.size
             val ep = eps[idx]
             val t0 = System.nanoTime()
             try {
-                val got = putShardOnce(ep, p.packageName, ts, name, sh, agg, it, est, stop)
+                val got = putShardOnce(ep, p.packageName, ts, name, sh, agg, it, est, stop, itemT0)
                 val el = System.nanoTime() - t0
                 Log.i(TAG, "shard uploaded $name via $ep bytes=$got ms=${el / 1_000_000}")
                 return TransferOk(idx, got, el)
@@ -806,7 +814,7 @@ done
         throw java.io.IOException("上传 $name 失败：${last?.message ?: "未知错误"}")
     }
 
-    private fun putShardOnce(ep: String, pkg: String, ts: String, name: String, sh: Shard, agg: java.util.concurrent.atomic.AtomicLong, it: BItem, estTotal: Long, stop: java.util.concurrent.atomic.AtomicBoolean): Long {
+    private fun putShardOnce(ep: String, pkg: String, ts: String, name: String, sh: Shard, agg: java.util.concurrent.atomic.AtomicLong, it: BItem, estTotal: Long, stop: java.util.concurrent.atomic.AtomicBoolean, itemT0: Long): Long {
         val url = epBase(ep) + "/$pkg/$ts/$name"
         val http = dav("PUT", url)
         http.doOutput = true
@@ -816,7 +824,6 @@ done
         val tarCmd = tarPfx() + " -cf - --no-recursion -C " + q(sh.parent) + " -T " + q(sh.listFile.absolutePath)
         val proc = suStream(tarCmd)
         val (errT, errSb) = drainErr(proc)
-        val t0 = System.nanoTime()
         var copied = 0L
         try {
             val buf = ByteArray(1 shl 20)
@@ -831,7 +838,8 @@ done
                         val a = agg.addAndGet(n.toLong())
                         it.bytes = a
                         if (estTotal > 0) it.progress = (a.toDouble() / estTotal).coerceIn(0.0, 0.99)
-                        val sec = (System.nanoTime() - t0) / 1e9
+                        // 平均速度按「这一项开始以来」计算，不能除以单个分片的耗时（多分片并行会虚高几十倍）。
+                        val sec = (System.nanoTime() - itemT0) / 1e9
                         it.content = fmtBytes(a) + if (sec > 0.2) " · ${fmtBytes((a / sec).toLong())}/s" else ""
                     }
                 }
@@ -849,6 +857,15 @@ done
         } finally {
             try { http.disconnect() } catch (_: Throwable) {}
         }
+    }
+
+    /** 尽力删除电脑上某个半成品备份目录（传输出错时清理用）。 */
+    private fun deleteRemote(rel: String) {
+        try {
+            val c = dav("DELETE", epUrl(endpoint, rel))
+            try { c.responseCode } catch (_: Throwable) {}
+            try { c.disconnect() } catch (_: Throwable) {}
+        } catch (_: Throwable) {}
     }
 
     private fun putBytes(rel: String, bytes: ByteArray) {
@@ -1053,6 +1070,7 @@ done
             val stop = java.util.concurrent.atomic.AtomicBoolean(false)
             it.state = "DOWNLOADING"; it.progress = 0.0; it.bytes = 0; it.content = "0 B"
             val allFiles = (0 until count).map { idx -> File(cacheDir, "restore_${type}_${idx}_${System.nanoTime()}.tar") }
+            val itemT0 = System.nanoTime()
             val queue = java.util.concurrent.ConcurrentLinkedQueue<Int>((0 until count).toList())
             val picker = ChannelPicker(eps, usbEndpoint)
             val err = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
@@ -1066,7 +1084,7 @@ done
                                 val idx = queue.poll() ?: break
                                 val pick = picker.pick(queue.size + 1)
                                 try {
-                                    val r = downloadRetry("$snapPath/$type.$idx.tar", allFiles[idx], it, eps, pick, agg, expectTotal, stop)
+                                    val r = downloadRetry("$snapPath/$type.$idx.tar", allFiles[idx], it, eps, pick, agg, expectTotal, stop, itemT0)
                                     picker.done(pick, r.epIdx, r.bytes, r.elapsedNanos)
                                 } catch (t: Throwable) {
                                     picker.release(pick)
@@ -1154,7 +1172,7 @@ done
     }
 
     /** 分片下载：从调度器选择的通道开始，失败自动换另一条通道重试；返回实际使用的通道与耗时供调度器学习。 */
-    private fun downloadRetry(rel: String, dst: File, it: BItem, eps: List<String>, start: Int, agg: java.util.concurrent.atomic.AtomicLong, expectTotal: Long, stop: java.util.concurrent.atomic.AtomicBoolean): TransferOk {
+    private fun downloadRetry(rel: String, dst: File, it: BItem, eps: List<String>, start: Int, agg: java.util.concurrent.atomic.AtomicLong, expectTotal: Long, stop: java.util.concurrent.atomic.AtomicBoolean, itemT0: Long): TransferOk {
         var last: Throwable? = null
         for (attempt in eps.indices) {
             val idx = (start + attempt) % eps.size
@@ -1178,7 +1196,7 @@ done
                             val a = agg.addAndGet(n.toLong())
                             it.bytes = a
                             if (denom > 0) it.progress = (a.toDouble() / denom).coerceIn(0.0, 0.99)
-                            val sec = (System.nanoTime() - t0) / 1e9
+                            val sec = (System.nanoTime() - itemT0) / 1e9
                             it.content = fmtBytes(a) + if (sec > 0.2) " · ${fmtBytes((a / sec).toLong())}/s" else ""
                         }
                     }
