@@ -7,6 +7,13 @@ YYsend 是一个开源的小工具组合：电脑端（Go + WebView2，单文件
 ![PC 电脑备份界面](docs/screenshots/pc-backup-list.png)
 ![Android 手机端备份进度](docs/screenshots/android-backup-progress.png)
 
+## 直接下载（最新版 v1.3.0）
+
+- Windows 电脑端：[YYsend.exe](https://github.com/emmm00/YYsend/releases/download/v1.3.0/YYsend.exe)
+- Android 手机端：[YYsend.apk](https://github.com/emmm00/YYsend/releases/download/v1.3.0/YYsend.apk)
+- 使用说明：[YYsend-user-guide.txt](https://github.com/emmm00/YYsend/releases/download/v1.3.0/YYsend-user-guide.txt)
+
+所有版本见 [Releases](https://github.com/emmm00/YYsend/releases)。
 ## 功能特性
 
 ### 文件传输
