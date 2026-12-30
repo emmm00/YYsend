@@ -680,6 +680,10 @@ done
             if (!pth.startsWith(parent)) continue
             val rel = pth.removePrefix(parent).trimStart('/')
             if (rel.isEmpty()) continue
+            // 跳过应用缓存目录（cache / code_cache）：可由应用重新生成，既省时间空间，
+            // 也避免缓存里的临时文件在打包途中被应用删除导致 tar 报错。
+            val sub = rel.substringAfter('/', rel)
+            if (sub == "cache" || sub.startsWith("cache/") || sub == "code_cache" || sub.startsWith("code_cache/")) continue
             val isDir = ft.startsWith("dir", true)
             entries.add(Triple(rel, if (isDir || ft.contains("symbolic", true)) 0L else sz, isDir))
         }
@@ -875,7 +879,11 @@ done
             }
             val rc = proc.waitFor()
             errT.join(500)
-            if (rc != 0) throw java.io.IOException("tar 失败(rc=$rc)：${errSb.toString().trim().take(160)}")
+            val tarMsg = errSb.toString().trim()
+            // tar rc=1 表示“部分文件有问题但仍继续完成了归档”（例如应用运行中临时文件消失/被改名）。
+            // 对目录分片这属于正常警告，不应当让整个应用备份失败；rc>=2 才是真正的致命错误。
+            if (rc != 0 && rc != 1) throw java.io.IOException("tar 失败(rc=$rc)：${tarMsg.take(160)}")
+            if (rc == 1) Log.w(TAG, "tar warning for $name (some files changed/disappeared, continue): ${tarMsg.take(220)}")
             val code = http.responseCode
             if (code !in 200..299) throw java.io.IOException("上传 $name 失败 HTTP $code")
             return copied
