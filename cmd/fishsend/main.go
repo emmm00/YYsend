@@ -102,10 +102,6 @@ type config struct {
 	StrictHash bool `json:"strictHash"`
 	AutoAccept bool `json:"autoAccept"`
 	WebPort    int  `json:"webPort"`
-	// FastMode 对应「极速模式」：发送时不保留文件修改时间戳。
-	// 实测 2 万小文件能省 0.7~1.6 秒（双向约 +28~30% 吞吐），
-	// 代价是接收端文件时间变成当下时间。默认关闭，行为符合直觉。
-	FastMode bool `json:"fastMode"`
 	// Theme 是界面配色 ID（ocean/violet/ember/forest/graphite）。
 	// 只影响显示，不影响传输。
 	Theme string `json:"theme"`
@@ -139,7 +135,6 @@ func defaultConfig() config {
 		StrictHash: false,
 		AutoAccept: true,
 		WebPort:    42980,
-		FastMode:   false,
 		Theme:      "ocean",
 		UIScale:    100,
 		USBChannel: true,
@@ -925,7 +920,6 @@ func (a *app) routes(mux *http.ServeMux) {
 		}
 		a.cfg.StrictHash = in.StrictHash
 		a.cfg.AutoAccept = in.AutoAccept
-		a.cfg.FastMode = in.FastMode
 		a.cfg.USBChannel = in.USBChannel
 		// 只接受内置主题 id，避免旧版/手改配置里出现无效值让界面回退不了。
 		switch in.Theme {
@@ -1343,7 +1337,7 @@ func usage() {
 选项 (send/bench):
   -lanes N      并行连接数 (默认 4/8, 上限 16; 小文件多时 8 最快)
   -strict       整文件 xxhash64 严格校验 (默认只校验每块 CRC32C)
-  -no-mtime     极速模式: 接收端不保留文件时间戳 (小文件吞吐 +28~30%)
+  -no-mtime     接收端不保留文件时间戳 (命令行调试用)
   -no-crc       关掉逐块 CRC32C 校验 (接收端 CPU 降 3 倍; TCP 本身有校验和)
   -usb          自动改用 USB 通道直连（等价于 fishsend usb）
 

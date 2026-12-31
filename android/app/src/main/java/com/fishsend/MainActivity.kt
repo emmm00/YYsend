@@ -138,7 +138,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Scripted/benchmark trigger: adb shell am start -n com.fishsend/.MainActivity
-     *  --es fs_paths "/sdcard/FishSendBench/big.bin" --es fs_addr "192.168.1.100:42990" */
+     *  --es fs_paths "/sdcard/FishSendBench/big.bin" --es fs_addr "10.40.72.123:42990" */
     private fun handleTestSend(intent: Intent?) {
         if (intent == null) return
         val pathsStr = intent.getStringExtra("fs_paths") ?: return
@@ -148,7 +148,6 @@ class MainActivity : ComponentActivity() {
         if (paths.isEmpty()) return
         intent.getStringExtra("fs_lanes")?.toIntOrNull()?.let { Engine.lanes = it.coerceIn(1, 16) }
         intent.getStringExtra("fs_chunk")?.toIntOrNull()?.let { Engine.chunkKB = it.coerceIn(64, 16384) }
-        intent.getStringExtra("fs_nomtime")?.let { Engine.noMTime = it == "1" || it.equals("true", true) }
         Engine.sendPaths(paths, addr, addr)
     }
 
@@ -591,12 +590,6 @@ fun SettingsPage(activity: ComponentActivity) {
 
         Spacer(Modifier.height(16.dp))
         SectionHeader("传输参数", "影响速度的关键开关")
-        ToggleRow(
-            "极速模式",
-            "不保留文件时间戳，小文件快约 30%",
-            Engine.noMTime,
-        ) { Engine.noMTime = it }
-        Spacer(Modifier.height(7.dp))
         ToggleRow(
             "严格校验",
             "整文件 xxhash64（默认只校验每块 CRC32C）",
@@ -1363,22 +1356,6 @@ fun SettingsPanel(activity: ComponentActivity) {
         )
 
         Spacer(Modifier.height(10.dp))
-        Card(
-            Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = FishColors.card),
-            border = BorderStroke(1.dp, if (Engine.noMTime) FishColors.ac else FishColors.line),
-        ) {
-            Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("⚡ 极速模式", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text("不保留文件时间戳，小文件快约 30%", fontSize = 11.5.sp, color = FishColors.dim)
-                }
-                Switch(checked = Engine.noMTime, onCheckedChange = { Engine.noMTime = it })
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
         Card(
             Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),

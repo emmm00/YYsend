@@ -80,8 +80,6 @@ object Engine {
     var lanes by mutableStateOf(8)
     var chunkKB by mutableStateOf(2048)
     var strictHash by mutableStateOf(false)
-    // noMTime=true：接收端不保留文件修改时间。小文件极限速度测试时打开。
-    var noMTime by mutableStateOf(false)
     // usbDual：平板当发送端时，除了选中的网络通道再拉一条 USB 反向隧道并发。
     // 实测单 WiFi 96 MB/s、单 USB 196 MB/s、双轨 300 MB/s，默认开。
     var usbDual by mutableStateOf(true)
@@ -92,6 +90,9 @@ object Engine {
     var wifiFreqMhz by mutableStateOf(0)
     // 当前 WiFi 协商链路速率（Mbps）；慢速时界面会提醒开热点。
     var wifiLinkSpeedMbps by mutableStateOf(0)
+    // 是否有一台对端设备正通过本机热点（ap0/swlan0 等）直连。
+    // 此时电脑走的是手机热点，和主 WiFi 客户端（比如慢速校园网）无关，不能拿后者误报慢速。
+    var hotspotDirect by mutableStateOf(false)
     // theme：界面配色 id，只影响显示，不影响传输
     var theme by mutableStateOf("ocean")
 
@@ -129,7 +130,6 @@ object Engine {
         lanes = prefs.getInt("lanes", 8)
         chunkKB = prefs.getInt("chunkKB", 2048)
         strictHash = prefs.getBoolean("strict", false)
-        noMTime = prefs.getBoolean("noMTime", false)
         usbDual = prefs.getBoolean("usbDual", true)
         // 用户手动指定过自定义接收目录就用他自己的；否则默认固定为公共目录 Download/yysend。
         // 旧版本在缺权限时保存过 Android/data/.../received 兜底路径，这里会自动迁移回公共目录。
@@ -154,7 +154,7 @@ object Engine {
         val ctx = appCtx ?: return
         ctx.getSharedPreferences("fishsend", Context.MODE_PRIVATE).edit()
             .putString("name", deviceName).putInt("lanes", lanes).putInt("chunkKB", chunkKB)
-            .putBoolean("strict", strictHash).putBoolean("noMTime", noMTime)
+            .putBoolean("strict", strictHash)
             .putBoolean("usbDual", usbDual)
             .putString("recvDir", receiveDirPath).putString("theme", theme).apply()
     }
@@ -317,7 +317,50 @@ object Engine {
             wifiFreqMhz = f
             wifiBand = wifiBandOfFreq(f)
             wifiLinkSpeedMbps = if (ls > 0) ls else 0
+            // 对端（电脑）如果是连在本机热点上：按实际路由到对端的源 IP 判断，
+            // 它落在热点网卡上就说明传输走的是热点直连，而不是主 WiFi 客户端。
+            var hd = false
+            try {
+                val apIps = hotspotIPv4s()
+                if (apIps.isNotEmpty()) {
+                    for (p in peers) {
+                        val src = routeSourceIp(p.ip)
+                        if (src.isNotEmpty() && apIps.contains(src)) { hd = true; break }
+                    }
+                }
+            } catch (_: Exception) {}
+            hotspotDirect = hd
         } catch (_: Exception) {}
+    }
+
+    /** 列出手机热点网卡的 IPv4 地址（ap0 / swlan0 / softap0 等命名）。 */
+    private fun hotspotIPv4s(): List<String> {
+        val out = ArrayList<String>()
+        try {
+            val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return out
+            while (ifaces.hasMoreElements()) {
+                val ni = ifaces.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                val n = ni.name.lowercase()
+                if (!(n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap"))) continue
+                val addrs = ni.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val a = addrs.nextElement()
+                    if (a is java.net.Inet4Address && !a.isLoopbackAddress) out.add(a.hostAddress ?: "")
+                }
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    /** 不实际发包：对远端 IP 做一次 UDP connect，取内核选出的源 IP（即实际会用的本机网卡）。 */
+    private fun routeSourceIp(remoteIp: String): String {
+        return try {
+            java.net.DatagramSocket().use { s ->
+                s.connect(java.net.InetSocketAddress(remoteIp, 42990))
+                s.localAddress?.hostAddress ?: ""
+            }
+        } catch (_: Exception) { "" }
     }
 
     /**
@@ -723,9 +766,7 @@ object Engine {
         discovery?.setBusy(true)
         try {
             val res: SendResult = Sender.sendMulti(endpoints, rootName, items, total,
-                // 极速模式（noMTime）同时关掉逐块 CRC：两个都是「不追求极致严谨、追求速度」的开关，
-                // 分开设会让用户困惑。实测 CRC 是 Android 侧最大的单核 CPU 开销。
-                SenderOptions(lanes = lanes, strictHash = strictHash, noMTime = noMTime, noCRC = noMTime, deviceName = deviceName, chunkSize = chunkKB * 1024),
+                SenderOptions(lanes = lanes, strictHash = strictHash, deviceName = deviceName, chunkSize = chunkKB * 1024),
                 job.cancelled,
                 { st ->
                     job.sentBytes = st.sentBytes; job.doneFiles = st.doneFiles

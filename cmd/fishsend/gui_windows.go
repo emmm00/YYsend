@@ -266,7 +266,6 @@ type gui struct {
 
 	// 选项
 	lanes  int
-	fast   bool
 	strict bool
 
 	// 输入框
@@ -444,7 +443,6 @@ func runGDIGUI(a *app, url string) bool {
 	if a.cfg.UIScale > 0 {
 		g.userScale = float64(a.cfg.UIScale) / 100
 	}
-	g.fast = a.cfg.FastMode
 	g.devNameEdit = a.cfg.Name
 	// 主题：配置里的，环境变量可覆盖（截图验证用）
 	applyTheme(a.cfg.Theme)

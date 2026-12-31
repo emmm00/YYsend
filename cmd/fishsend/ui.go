@@ -178,7 +178,7 @@ button.ghost:hover:not(:disabled){background:rgba(56,208,248,.18);box-shadow:non
     <h2><span class="ico">📡</span>局域网设备</h2>
     <div id="peers"><div class="empty">正在搜索…</div></div>
     <label>手动输入地址（ip 或 ip:端口）</label>
-    <input type="text" id="manualAddr" placeholder="192.168.1.20:42990">
+    <input type="text" id="manualAddr" placeholder="10.40.79.48:42990">
   </div>
 
   <div class="card">
@@ -207,7 +207,6 @@ button.ghost:hover:not(:disabled){background:rgba(56,208,248,.18);box-shadow:non
         </select>
       </div>
     </div>
-    <label class="chk"><input type="checkbox" id="fast"><span>⚡ 极速模式（不保留文件时间戳，小文件快约 30%）</span></label>
     <label class="chk"><input type="checkbox" id="strict"><span>整文件严格校验（xxhash64，稍慢）</span></label>
     <div style="margin-top:14px"><button id="sendBtn" onclick="doSend()">发送</button></div>
     <div class="dim" id="sendMsg" style="margin-top:9px"></div>
@@ -293,7 +292,6 @@ async function poll(){
     $('cfgDir').value = s.config.receiveDir;
     $('cfgAuto').checked = s.config.autoAccept;
     $('lanes').value = String(s.config.lanes || 8);
-    $('fast').checked = !!s.config.fastMode;
   }
 
   // 顶部链路指示：取当前活跃的速度
@@ -389,8 +387,7 @@ async function doSend(){
       body: JSON.stringify({
         addr, paths,
         lanes: +$('lanes').value,
-        strict: $('strict').checked,
-        noMTime: $('fast').checked
+        strict: $('strict').checked
       })
     })).json();
     $('sendMsg').textContent = r.error ? ('✗ ' + r.error) : '已提交任务 #' + r.id;
@@ -409,8 +406,7 @@ async function saveCfg(){
       name: $('cfgName').value,
       receiveDir: $('cfgDir').value,
       autoAccept: $('cfgAuto').checked,
-      lanes: +$('lanes').value,
-      fastMode: $('fast').checked
+      lanes: +$('lanes').value
     })
   })).json();
   $('cfgMsg').textContent = r.ok ? '已保存（接收目录改动需重启生效）' : (r.error||'失败');

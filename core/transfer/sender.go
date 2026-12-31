@@ -490,14 +490,14 @@ func SendMulti(ctx context.Context, addrs []string, rootName string, items []Ite
 		// 旧实现「读文件 → 算 CRC → conn.Write」在同一个 goroutine 里串行，
 		// socket 写阻塞（等接收端或 WiFi 慢）时 CPU 完全闲着；读和写重叠后
 		// 单 lane 也能更接近链路上限。所有写都经同一 wjobs 队列，帧顺序不变。
-		l.wjobs = make(chan writeJob, 2)
-		freeBufs := make(chan []byte, 2)
+		l.wjobs = make(chan writeJob, 4)
+		freeBufs := make(chan []byte, 4)
 		bufSize := opts.ChunkSize
 		if two := 2 * int(opts.MaxInline); two > bufSize {
 			bufSize = two
 		}
 		bufSize += proto.FrameHdr + proto.FileDataHdr + 4096
-		for k := 0; k < 2; k++ {
+		for k := 0; k < 4; k++ {
 			freeBufs <- make([]byte, bufSize)
 		}
 
@@ -853,13 +853,14 @@ func planLaneTargets(addrs []string, lanes int, totalSize int64) []string {
 	if len(usbIdx) == 0 || len(otherIdx) == 0 {
 		return plan
 	}
-	// 实测（本机限速代理 100MB/s WiFi + 300MB/s USB）：
-	// USB 2 lane 约 248MB/s、4 lane 约 295MB/s；WiFi 1 lane 就能跑满 100MB/s。
-	// WiFi 分到 4 条以上反而会和 USB 抢接收端/CPU，比 6 lane 还慢。
-	// 所以：WiFi 总共最多 2 条（4 lane 时 1 条），其余全部给 USB。
+	// 高并发时多给 WiFi 几条连接（16 通道给 4 条），避免热点/5G 链路的单连接受 RTT 与
+	// 突发调度影响而吃不满；USB 12 条仍足够跑满有线侧。
 	wifiLanes := 1
 	if lanes >= 6 {
 		wifiLanes = 2
+	}
+	if lanes >= 12 {
+		wifiLanes = 4
 	}
 	// 多个 WiFi 端点（双频）时每个端点至少 1 条，别让某个端点饿死。
 	if len(otherIdx) > wifiLanes {

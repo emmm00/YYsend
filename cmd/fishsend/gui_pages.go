@@ -520,9 +520,7 @@ func (g *gui) drawComposePanel(hdc uintptr, r wRECT) {
 		fsTiny, false, false, cTextFaint, dtLeft|dtVCenter|dtSingleLine)
 
 	// 开关
-	togR := wRECT{inner.Right - 300, optTop + 2, inner.Right, optTop + 50}
-	g.toggle(hdc, "fast", togR, "极速模式", "不保留时间戳，快约 30%", g.fast)
-	togR2 := wRECT{inner.Right - 300, optTop + 52, inner.Right, optTop + 100}
+	togR2 := wRECT{inner.Right - 300, optTop + 2, inner.Right, optTop + 50}
 	g.toggle(hdc, "strict", togR2, "严格校验", "整文件 xxHash64，稍慢", g.strict)
 
 	// 底部动作
@@ -1110,7 +1108,6 @@ var (
 	rectSetOpen   wRECT
 	rectSetChg    wRECT
 	rectSetLanes  wRECT
-	rectSetFast   wRECT
 	rectSetStrict wRECT
 )
 
@@ -1173,11 +1170,7 @@ func (g *gui) drawSettingsPage(hdc uintptr) {
 	bi := g.card(hdc, botR, sp4)
 	y3 := g.sectionTitle(hdc, bi, "传输参数", "", cAccent)
 
-	rectSetFast = wRECT{bi.Left, y3 + 6, bi.Right, y3 + 58}
-	g.toggle(hdc, "fast2", rectSetFast, "极速模式",
-		"不保留时间戳，并跳过逐块 CRC 校验。实测接收端 CPU 从 104% 降到 39%，双轨 198→216 MB/s。", g.fast)
-
-	rectSetStrict = wRECT{bi.Left, y3 + 62, bi.Right, y3 + 114}
+	rectSetStrict = wRECT{bi.Left, y3 + 6, bi.Right, y3 + 58}
 	g.toggle(hdc, "strict2", rectSetStrict, "严格校验",
 		"整文件 xxHash64 比对。能发现磁盘层面的静默损坏，但大文件要读完一遍，会慢一些。", g.strict)
 
@@ -1460,12 +1453,6 @@ func (g *gui) handleHit(id string, x, y int32) {
 			g.saveLanes()
 		}
 
-	case id == "fast", id == "fast2":
-		g.fast = !g.fast
-		g.app.mu.Lock()
-		g.app.cfg.FastMode = g.fast
-		g.app.mu.Unlock()
-		_ = g.app.saveConfig()
 	case id == "strict", id == "strict2":
 		g.strict = !g.strict
 
@@ -1684,7 +1671,7 @@ func (g *gui) doSend(useUSB bool) {
 		}
 	}
 
-	j, err := g.app.startSendMulti(addrs, g.paths, g.lanes, g.strict, g.fast, g.fast)
+	j, err := g.app.startSendMulti(addrs, g.paths, g.lanes, g.strict, false, false)
 	if err != nil {
 		g.flash("发送失败："+err.Error(), false)
 		if g.br != nil {

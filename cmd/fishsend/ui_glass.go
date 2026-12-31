@@ -590,7 +590,6 @@ svg{display:block}
         </div>
 
         <div class="opts">
-          <button class="pill" id="optFast" title="不保留时间戳、不算 CRC，小文件快约 30%"><i></i>极速模式</button>
           <button class="pill" id="optStrict" title="传完再算一遍 xxhash64，慢但可靠"><i></i>整文件校验</button>
           <span class="pill dd" id="optLanes">并行通道 <b id="lanesText">8 条</b>
             <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
@@ -1061,16 +1060,13 @@ function doSend(){
   if(!selAddr){ toast('先选一台接收设备', 'bad'); return; }
   var addrs = selIps && selIps.length ? selIps.slice() : [];
   if(selAddr && addrs.indexOf(selAddr) < 0){ addrs.push(selAddr); }
-  var fast = $('optFast').classList.contains('on');
-  var body = {
+    var body = {
     addr: selAddr,
     addrs: addrs,
     usb: true,
     paths: paths.slice(),
     lanes: lanes,
-    strict: $('optStrict').classList.contains('on'),
-    noMTime: fast,
-    noCRC: fast
+      strict: $('optStrict').classList.contains('on')
   };
   $('btnSend').disabled = true;
   fetch('/api/send', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)})
@@ -1335,7 +1331,6 @@ function saveConfig(patch, quiet, fromForm){
     port: (patch && patch.port !== undefined) ? patch.port : (c.port || 42990),
   lanes: (patch && patch.lanes !== undefined) ? patch.lanes : (c.lanes || lanes || 8),
     strictHash: (patch && patch.strictHash !== undefined) ? patch.strictHash : !!c.strictHash,
-    fastMode: (patch && patch.fastMode !== undefined) ? patch.fastMode : !!c.fastMode,
     usbChannel: true,
     autoAccept: (patch && patch.autoAccept !== undefined) ? patch.autoAccept : (c.autoAccept !== false),
     receiveDir: (patch && patch.receiveDir !== undefined) ? patch.receiveDir : (c.receiveDir || ''),
@@ -1367,7 +1362,6 @@ function fillSettings(){
   $('setPort').value = c.port || 42990;
   $('setDir').value = c.receiveDir || '';
   $('swAuto').classList.toggle('on', c.autoAccept !== false);
-  $('optFast').classList.toggle('on', !!c.fastMode);
   $('optStrict').classList.toggle('on', !!c.strictHash);
   applyTheme(c.theme || 'ocean');
   setLanes(c.lanes || 8, true);
@@ -1606,10 +1600,6 @@ function bind(){
   });
 
   // 参数开关
-  $('optFast').addEventListener('click', function(){
-    this.classList.toggle('on');
-    saveConfig({fastMode:this.classList.contains('on')}, true);
-  });
   $('optStrict').addEventListener('click', function(){
     this.classList.toggle('on');
     saveConfig({strictHash:this.classList.contains('on')}, true);

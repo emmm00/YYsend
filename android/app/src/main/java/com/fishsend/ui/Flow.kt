@@ -331,21 +331,24 @@ fun FlowBody(activity: ComponentActivity) {
 @Composable
 private fun ConnStatusStrip() {
     val usb = Engine.usbPeer != null
+    val hotspot = Engine.hotspotDirect
     val band = when (Engine.wifiBand) { "24" -> "2.4G"; "5" -> "5G"; "6" -> "6G"; else -> "" }
     val speedMbps = Engine.wifiLinkSpeedMbps
-    val wifiText = if (band.isNotBlank()) {
-        "WiFi $band" + (if (Engine.wifiFreqMhz > 0) " · ${Engine.wifiFreqMhz} MHz" else "") +
+    val wifiText = when {
+        hotspot -> "热点直连 · 电脑已连接"
+        band.isNotBlank() -> "WiFi $band" + (if (Engine.wifiFreqMhz > 0) " · ${Engine.wifiFreqMhz} MHz" else "") +
             (if (speedMbps > 0) " · $speedMbps Mbps" else "")
-    } else "WiFi 未检测到"
+        else -> "WiFi 未检测到"
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("连接状态", fontSize = 10.5.sp, color = FishColors.textFaint)
             Spacer(Modifier.width(8.dp))
             LinkChip(if (usb) "USB 已连接" else "USB 未连接", usb)
             Spacer(Modifier.width(7.dp))
-            LinkChip(wifiText, band.isNotBlank())
+            LinkChip(wifiText, hotspot || band.isNotBlank())
         }
-        if (band.isNotBlank() && speedMbps > 0 && speedMbps < 400) {
+        if (!hotspot && band.isNotBlank() && speedMbps > 0 && speedMbps < 400) {
             Spacer(Modifier.height(5.dp))
             Text(
                 "WiFi 速率较慢（$speedMbps Mbps），建议手机开热点让电脑连接后再互传；" +
@@ -1069,11 +1072,6 @@ private fun SendCard(
 
         // 参数
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TogglePill("极速模式", Engine.noMTime) {
-                Engine.noMTime = it
-                Engine.saveSettings()
-            }
-            Spacer(Modifier.width(8.dp))
             TogglePill("整文件校验", Engine.strictHash) {
                 Engine.strictHash = it
                 Engine.saveSettings()
