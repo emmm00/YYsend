@@ -90,6 +90,8 @@ object Engine {
     // 当前主 WiFi 连接的频段（"24" / "5" / "6"）与频率 MHz，连接状态条显示用。
     var wifiBand by mutableStateOf("")
     var wifiFreqMhz by mutableStateOf(0)
+    // 当前 WiFi 协商链路速率（Mbps）；慢速时界面会提醒开热点。
+    var wifiLinkSpeedMbps by mutableStateOf(0)
     // theme：界面配色 id，只影响显示，不影响传输
     var theme by mutableStateOf("ocean")
 
@@ -286,12 +288,14 @@ object Engine {
         val ctx = appCtx ?: return
         try {
             var f = 0
+            var ls = 0
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
             if (android.os.Build.VERSION.SDK_INT >= 29 && cm != null) {
                 val caps = cm.getNetworkCapabilities(cm.activeNetwork)
                 if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
                     val wi = caps.transportInfo as? android.net.wifi.WifiInfo
                     f = wi?.frequency ?: 0
+                    ls = wi?.linkSpeed ?: 0
                 }
                 // 主活动网络可能是蜂窝（手机同时开热点/双 WiFi 时）；再扫一遍所有 WiFi 网络。
                 if (f == 0) {
@@ -299,16 +303,20 @@ object Engine {
                         val c2 = cm.getNetworkCapabilities(n) ?: continue
                         if (!c2.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) continue
                         val wi2 = c2.transportInfo as? android.net.wifi.WifiInfo ?: continue
-                        if (wi2.frequency > 0) { f = wi2.frequency; break }
+                        if (wi2.frequency > 0) { f = wi2.frequency; ls = wi2.linkSpeed; break }
                     }
                 }
             }
             if (f == 0) {
                 val wm = ctx.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-                if (wm != null && wm.isWifiEnabled) { f = wm.connectionInfo?.frequency ?: 0 }
+                if (wm != null && wm.isWifiEnabled) {
+                    f = wm.connectionInfo?.frequency ?: 0
+                    ls = wm.connectionInfo?.linkSpeed ?: 0
+                }
             }
             wifiFreqMhz = f
             wifiBand = wifiBandOfFreq(f)
+            wifiLinkSpeedMbps = if (ls > 0) ls else 0
         } catch (_: Exception) {}
     }
 

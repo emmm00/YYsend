@@ -164,6 +164,8 @@ svg{display:block}
 .lchip.ok{color:var(--ink2);border-color:var(--accLine);background:var(--accDim)}
 .lchip.ok i{background:var(--acc);box-shadow:0 0 0 3px rgba(var(--acc-rgb),.16)}
 .lchip.off{color:var(--ink4)}
+.lchip.warn{color:#ffd28a;border-color:rgba(255,192,74,.45);background:rgba(255,192,74,.10)}
+.lchip.warn i{background:#ffc04a;box-shadow:0 0 0 3px rgba(255,192,74,.16)}
 
 /* ---------- 提示条 ---------- */
 #banner{display:none;align-items:center;gap:12px;padding:11px 22px;font-size:13.5px;color:#FDE68A;
@@ -1400,13 +1402,21 @@ function renderLinkStatus(){
   if(!ws.length){
     h += '<span class="lchip off"><i></i>WiFi 未连接</span>';
   } else {
+    var slowRate = 0;
     for(var i=0;i<ws.length;i++){
       var w = ws[i];
       var band = w.band || '频段未知';
-      h += '<span class="lchip ok"><i></i>WiFi ' + esc(band);
+      var rate = Number(w.rateMbps) || 0;
+      var slow = rate > 0 && rate < 400;
+      if(slow){ slowRate = rate; }
+      h += '<span class="lchip ' + (slow ? 'warn' : 'ok') + '"><i></i>WiFi ' + esc(band);
       if(w.channel){ h += ' · 信道 ' + w.channel; }
+      if(rate > 0){ h += ' · ' + rate + ' Mbps'; }
       if(w.ip){ h += ' · ' + esc(w.ip); }
       h += '</span>';
+    }
+    if(slowRate > 0){
+      h += '<span class="lchip warn"><i></i>WiFi 较慢（' + slowRate + ' Mbps），建议手机开热点直连（局域网互传不消耗流量，手机连着校园网时也能开热点）</span>';
     }
   }
   box.innerHTML = h;

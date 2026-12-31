@@ -100,6 +100,16 @@ func (a *app) repoViews() map[string]any {
 	}
 	base = filepath.Clean(base)
 	active = filepath.Clean(active)
+	// 当前仓库如果在资源管理器里被手动删掉了：自动切回默认仓库（根文件夹），
+	// 不再在界面上留下一个已经不存在的“幽灵仓库”。
+	if active != "" && !strings.EqualFold(active, base) {
+		if fi, err := os.Stat(active); err != nil || !fi.IsDir() {
+			_ = a.applyRepoDir(base)
+			active = base
+		}
+	}
+	// 默认仓库目录不存在时顺手建出来（空仓库也显示为 0 个备份）。
+	_ = os.MkdirAll(base, 0o755)
 	views := make([]backupRepoView, 0, 4)
 	add := func(id, name, dir string, isDefault bool) {
 		sc := scanNativeRepo(dir)
@@ -135,8 +145,10 @@ func (a *app) repoViews() map[string]any {
 		}
 	}
 	if !found && active != "" {
-		add("active", filepath.Base(active), active, false)
-		views[len(views)-1].Active = true
+		if fi, err := os.Stat(active); err == nil && fi.IsDir() {
+			add("active", filepath.Base(active), active, false)
+			views[len(views)-1].Active = true
+		}
 	}
 	sort.SliceStable(views, func(i, j int) bool {
 		if views[i].IsDefault != views[j].IsDefault {
@@ -266,5 +278,129 @@ func (a *app) repoRoutes(mux *http.ServeMux) {
 		res["status"] = a.hub.Status()
 		res["created"] = name
 		writeJSON(w, res)
+	})
+
+	mux.HandleFunc("/api/backup/repos/rename", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			httpErr(w, http.StatusMethodNotAllowed, "POST only")
+			return
+		}
+		var in struct {
+			Dir     string `json:"dir"`
+			NewName string `json:"newName"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			httpErr(w, 400, err.Error())
+			return
+		}
+		base := filepath.Clean(a.backupBaseDir())
+		dir := filepath.Clean(strings.TrimSpace(in.Dir))
+		if dir == "" || strings.EqualFold(dir, base) || !strings.EqualFold(filepath.Dir(dir), base) {
+			httpErr(w, 400, "只能重命名在根文件夹下新建的仓库（默认仓库不能重命名）")
+			return
+		}
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			httpErr(w, 404, "仓库不存在，可能已经被删除了")
+			return
+		}
+		name := strings.TrimSpace(in.NewName)
+		if name == "" {
+			httpErr(w, 400, "仓库名称不能为空")
+			return
+		}
+		if len([]rune(name)) > 40 {
+			httpErr(w, 400, "仓库名称太长（最多 40 个字）")
+			return
+		}
+		if name == "." || name == ".." || name == "nbackup" || strings.ContainsAny(name, `<>:"/\|?*`) || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+			httpErr(w, 400, "仓库名称不合法，请不要包含 \\ / : * ? \" < > | 或以点结尾")
+			return
+		}
+		newDir := filepath.Join(base, name)
+		if strings.EqualFold(dir, newDir) {
+			writeJSON(w, a.repoViews())
+			return
+		}
+		if _, err := os.Stat(newDir); err == nil {
+			httpErr(w, 409, "当前文件夹里已有同名文件夹，请换个名字")
+			return
+		}
+		if err := os.Rename(dir, newDir); err != nil {
+			httpErr(w, 500, "重命名失败："+err.Error())
+			return
+		}
+		// 同步更新仓库标记里的名称（保留原创建时间）
+		created := time.Now().UnixMilli()
+		if b, err := os.ReadFile(filepath.Join(newDir, ".yyrepo")); err == nil {
+			var mm map[string]any
+			if json.Unmarshal(b, &mm) == nil {
+				if v, ok := mm["createdAt"].(float64); ok {
+					created = int64(v)
+				}
+			}
+		}
+		if mb, err := json.Marshal(map[string]any{"name": name, "createdAt": created}); err == nil {
+			_ = os.WriteFile(filepath.Join(newDir, ".yyrepo"), mb, 0o644)
+		}
+		a.mu.Lock()
+		active := a.cfg.BackupRepo.Dir
+		a.mu.Unlock()
+		if strings.EqualFold(active, dir) {
+			if err := a.applyRepoDir(newDir); err != nil {
+				httpErr(w, 500, "仓库已改名，但切换服务失败："+err.Error())
+				return
+			}
+		}
+		writeJSON(w, a.repoViews())
+	})
+
+	mux.HandleFunc("/api/backup/repos/delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			httpErr(w, http.StatusMethodNotAllowed, "POST only")
+			return
+		}
+		var in struct {
+			Dir string `json:"dir"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			httpErr(w, 400, err.Error())
+			return
+		}
+		base := filepath.Clean(a.backupBaseDir())
+		dir := filepath.Clean(strings.TrimSpace(in.Dir))
+		if dir == "" || strings.EqualFold(dir, base) || !strings.EqualFold(filepath.Dir(dir), base) {
+			httpErr(w, 400, "默认仓库不能整体删除（里面的单个备份可以在「恢复到手机」里删除）")
+			return
+		}
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			// 已经不存在：刷新列表即可
+			writeJSON(w, a.repoViews())
+			return
+		}
+		a.yyMu.Lock()
+		defer a.yyMu.Unlock()
+		if _, _, err := a.yyEnsure(false); err == nil {
+			if job, jerr := a.yyHTTP(http.MethodGet, "/yy/job", nil, 10*time.Second); jerr == nil {
+				if st, _ := job["state"].(string); st == "running" {
+					httpErr(w, 409, "备份/恢复任务进行中，请等任务结束后再删除仓库")
+					return
+				}
+			}
+		}
+		a.mu.Lock()
+		active := a.cfg.BackupRepo.Dir
+		a.mu.Unlock()
+		if strings.EqualFold(active, dir) {
+			// 删除的是当前选中的仓库：先切回默认仓库，避免 hub 继续指向一个不存在的目录
+			if err := a.applyRepoDir(base); err != nil {
+				httpErr(w, 500, "切换回默认仓库失败："+err.Error())
+				return
+			}
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			httpErr(w, 500, "删除仓库失败："+err.Error())
+			return
+		}
+		writeJSON(w, a.repoViews())
 	})
 }

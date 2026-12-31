@@ -125,6 +125,8 @@ input[readonly]{color:var(--ink2);background:#0c121b}
 .repocard .rn .rb{font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;background:rgba(46,230,166,.15);color:var(--acc);border:1px solid rgba(46,230,166,.3)}
 .repocard .rp{font-size:11.5px;color:var(--ink4);margin-top:5px;word-break:break-all;line-height:1.4}
 .repocard .rm{font-size:12px;color:var(--ink3);margin-top:7px}
+.repocard .racts{display:flex;gap:6px;margin-top:8px;justify-content:flex-end}
+.repocard .racts .btn{height:26px;padding:0 9px;font-size:12px}
 #hubAdv summary{cursor:pointer;font-size:13.5px;font-weight:600;color:var(--ink);padding:2px 0;user-select:none}
 .grid{display:grid;grid-template-columns:128px minmax(0,1fr);gap:9px 10px;align-items:center}
 .grid label{font-size:12.5px;color:var(--ink3)}
@@ -153,6 +155,7 @@ ul.urls li{padding:3px 0}
     <div class="status">
       <span class="chip" id="cDev"><i class="dot"></i><span id="devText">手机：检测中…</span></span>
       <span class="chip" id="cLink"><i class="dot"></i><span id="linkText">连接方式：—</span></span>
+      <span class="chip" id="cWifi"><i class="dot"></i><span id="wifiText">WiFi：读取中…</span></span>
       <span class="chip" id="cHub"><i class="dot"></i><span id="hubText">电脑备份：读取中…</span></span>
       <span class="sp"></span>
       <button class="btn sm ghost" id="btnOpenHub">打开备份文件夹</button>
@@ -365,6 +368,21 @@ function renderState(){
       else { lk.className = 'chip warn'; $('linkText').textContent = '连接方式：WiFi'; }
     } else { lk.className = 'chip'; $('linkText').textContent = '连接方式：—'; }
   }
+  // 当前 WiFi 协商速率（来自电脑端 /api/state.linkStatus.wifi）
+  var wl = $('cWifi');
+  if(wl){
+    var wf = (S.state && S.state.linkStatus && S.state.linkStatus.wifi) || [];
+    var w0 = wf.length ? wf[0] : null;
+    if(!w0){
+      wl.className = 'chip'; $('wifiText').textContent = 'WiFi：未连接'; wl.title = '';
+    } else {
+      var wrate = Number(w0.rateMbps) || 0;
+      var wslow = wrate > 0 && wrate < 400;
+      wl.className = 'chip ' + (wslow ? 'warn' : 'ok');
+      $('wifiText').textContent = 'WiFi：' + (w0.band || '已连接') + (wrate > 0 ? (' · ' + wrate + ' Mbps') : '') + (wslow ? '（较慢，建议开热点）' : '');
+      wl.title = wslow ? '局域网互传不消耗移动流量，手机连着校园网时也可以开热点直连' : '';
+    }
+  }
   renderSettingsStatus();
 }
 function refreshState(){
@@ -386,6 +404,8 @@ function refreshState(){
     else autoDiscoverJob();
     var n2 = Date.now();
     if(!S._lastDev || n2 - S._lastDev > 4000){ S._lastDev = n2; refreshDeviceChip(false); }
+    // 停留在仓库设置页时定期刷新仓库列表：手动在资源管理器里删了/改了仓库也能及时反映出来。
+    if(S.tab === 'settings' && n2 - (S._repoLoadAt || 0) > 3000){ loadRepos(); }
     return d;
   }).catch(function(){});
 }
@@ -1035,6 +1055,7 @@ function fillSettings(){
 }
 function loadRepos(){
   api('GET', '/api/backup/repos', null, 15000).then(function(d){
+    S._repoLoadAt = Date.now();
     S.repoData = d; S.repoBase = d.base || ''; S.repoActive = d.active || '';
     if($('hubDir')) $('hubDir').value = S.repoBase || '';
     renderRepos();
@@ -1049,10 +1070,12 @@ function renderRepos(){
   var h = '';
   for(var i = 0; i < list.length; i++){
     var r = list[i];
-    h += '<button class="repocard' + (r.active ? ' on' : '') + '" data-repo-dir="' + esc(r.dir || '') + '" title="' + (r.active ? '当前正在使用' : '点击切换到该仓库') + '">' +
+    h += '<div class="repocard' + (r.active ? ' on' : '') + '" data-repo-dir="' + esc(r.dir || '') + '" title="' + (r.active ? '当前正在使用' : '点击切换到该仓库') + '">' +
       '<div class="rn">' + esc(r.name || '仓库') + (r.active ? ' <span class="rb">正在使用</span>' : '') + '</div>' +
       '<div class="rp">' + esc(r.dir || '') + '</div>' +
-      '<div class="rm">' + (r.backupCount || 0) + ' 个备份' + (r.sizeBytes ? ' · ' + fmtBytes(r.sizeBytes) : '') + '</div></button>';
+      '<div class="rm">' + (r.backupCount || 0) + ' 个备份' + (r.sizeBytes ? ' · ' + fmtBytes(r.sizeBytes) : '') + '</div>' +
+      (r.isDefault ? '' : ('<div class="racts"><button class="btn sm ghost" data-repo-act="rename" data-repo-dir="' + esc(r.dir || '') + '">重命名</button>' +
+        '<button class="btn sm bad" data-repo-act="delete" data-repo-dir="' + esc(r.dir || '') + '">删除</button></div>')) + '</div>';
   }
   box.innerHTML = h || '<div class="hint">还没有仓库，点右上角「＋ 新增仓库」创建一个</div>';
   if($('repoHint')) $('repoHint').textContent = '点击卡片切换仓库；备份和恢复到手机都会使用标着「正在使用」的仓库。';
@@ -1062,6 +1085,14 @@ function resetRepoSnapshots(){
   if(S.tab === 'restore'){ loadSnaps(); }
 }
 $('repoList').addEventListener('click', function(ev){
+  var act = ev.target && ev.target.closest ? ev.target.closest('[data-repo-act]') : null;
+  if(act){
+    ev.stopPropagation();
+    var actDir = act.getAttribute('data-repo-dir');
+    if(act.getAttribute('data-repo-act') === 'rename'){ renameRepo(actDir); }
+    else { deleteRepo(actDir); }
+    return;
+  }
   var card = ev.target && ev.target.closest ? ev.target.closest('.repocard') : null;
   if(!card) return;
   var dir = card.getAttribute('data-repo-dir');
@@ -1074,6 +1105,37 @@ $('repoList').addEventListener('click', function(ev){
     resetRepoSnapshots(); refreshState();
   }).catch(function(e){ toast((e && e.message) || '切换仓库失败', 'bad'); });
 });
+function repoByDir(dir){
+  var list = (S.repoData && S.repoData.repos) || [];
+  for(var i = 0; i < list.length; i++){ if(list[i].dir === dir) return list[i]; }
+  return null;
+}
+function applyRepoResult(d){
+  S.repoData = d; S.repoActive = d.active || ''; S.repoBase = d.base || S.repoBase;
+  if($('hubDir')) $('hubDir').value = S.repoBase || '';
+  renderRepos(); renderSettingsStatus();
+}
+function renameRepo(dir){
+  var r = repoByDir(dir); if(!r) return;
+  var name = prompt('给仓库「' + r.name + '」起个新名字：', r.name);
+  if(name === null) return;
+  name = name.trim();
+  if(!name || name === r.name) return;
+  api('POST', '/api/backup/repos/rename', { dir: dir, newName: name }, 30000).then(function(d){
+    applyRepoResult(d);
+    toast('已重命名为「' + name + '」', 'good');
+    refreshState();
+  }).catch(function(e){ toast((e && e.message) || '重命名失败', 'bad'); });
+}
+function deleteRepo(dir){
+  var r = repoByDir(dir); if(!r) return;
+  if(!confirm('确定删除仓库「' + r.name + '」吗？\n其中 ' + (r.backupCount || 0) + ' 个备份会一起从电脑上永久删除，无法恢复。')) return;
+  api('POST', '/api/backup/repos/delete', { dir: dir }, 600000).then(function(d){
+    applyRepoResult(d);
+    toast('已删除仓库「' + r.name + '」', 'good');
+    resetRepoSnapshots(); refreshState();
+  }).catch(function(e){ toast((e && e.message) || '删除仓库失败', 'bad'); });
+}
 $('btnNewRepo').addEventListener('click', function(){
   var name = prompt('新仓库名称（留空自动命名，例如：备用仓库）：', '');
   if(name === null) return;
@@ -1184,6 +1246,7 @@ window.addEventListener('message', function(ev){
     showTab(d.tab);
   }
 });
+window.addEventListener('focus', function(){ if(S.tab === 'settings') loadRepos(); });
 renderApps(); renderSnaps();
 // 打开页面时如果已有进行中的任务，接着显示
 api('GET', '/api/backup/job', null, 12000).then(function(d){

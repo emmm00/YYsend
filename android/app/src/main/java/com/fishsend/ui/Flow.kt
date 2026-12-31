@@ -332,18 +332,27 @@ fun FlowBody(activity: ComponentActivity) {
 private fun ConnStatusStrip() {
     val usb = Engine.usbPeer != null
     val band = when (Engine.wifiBand) { "24" -> "2.4G"; "5" -> "5G"; "6" -> "6G"; else -> "" }
+    val speedMbps = Engine.wifiLinkSpeedMbps
     val wifiText = if (band.isNotBlank()) {
-        "WiFi $band" + (if (Engine.wifiFreqMhz > 0) " · ${Engine.wifiFreqMhz} MHz" else "")
+        "WiFi $band" + (if (Engine.wifiFreqMhz > 0) " · ${Engine.wifiFreqMhz} MHz" else "") +
+            (if (speedMbps > 0) " · $speedMbps Mbps" else "")
     } else "WiFi 未检测到"
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("连接状态", fontSize = 10.5.sp, color = FishColors.textFaint)
-        Spacer(Modifier.width(8.dp))
-        LinkChip(if (usb) "USB 已连接" else "USB 未连接", usb)
-        Spacer(Modifier.width(7.dp))
-        LinkChip(wifiText, band.isNotBlank())
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 7.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("连接状态", fontSize = 10.5.sp, color = FishColors.textFaint)
+            Spacer(Modifier.width(8.dp))
+            LinkChip(if (usb) "USB 已连接" else "USB 未连接", usb)
+            Spacer(Modifier.width(7.dp))
+            LinkChip(wifiText, band.isNotBlank())
+        }
+        if (band.isNotBlank() && speedMbps > 0 && speedMbps < 400) {
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "WiFi 速率较慢（$speedMbps Mbps），建议手机开热点让电脑连接后再互传；" +
+                    "局域网互传不消耗移动流量，手机连着校园网时也可以开热点。",
+                color = Color(0xFFFFC04A), fontSize = 10.5.sp, lineHeight = 15.sp,
+            )
+        }
     }
 }
 

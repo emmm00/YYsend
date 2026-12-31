@@ -21,12 +21,15 @@ type wifiLinkInfo struct {
 	Channel int    `json:"channel"` // 信道号，未知为 0
 	IP      string `json:"ip"`
 	SSID    string `json:"ssid,omitempty"`
+	RateMbps int   `json:"rateMbps"` // 当前 WiFi 协商链路速率（Mbps），未知为 0
 }
 
 type wifiProbe struct {
 	Name    string
 	Channel int
 	SSID    string
+	RxRate  int
+	TxRate  int
 }
 
 var wifiCache struct {
@@ -94,6 +97,21 @@ func parseNetshWlan(out string, aliases map[string]string) map[string]wifiProbe 
 				}
 			}
 			continue
+		}
+		if cur != nil {
+			// 接收/发送速率（Mbps）；不同系统语言输出略有差异，用关键字包含判断。
+			if strings.Contains(k, "receive rate") || strings.Contains(k, "接收速率") {
+				if n, err := strconv.Atoi(firstField(v)); err == nil {
+					cur.RxRate = n
+				}
+				continue
+			}
+			if strings.Contains(k, "transmit rate") || strings.Contains(k, "发送速率") {
+				if n, err := strconv.Atoi(firstField(v)); err == nil {
+					cur.TxRate = n
+				}
+				continue
+			}
 		}
 		// 中文关键字可能是 GBK/其它编码：用接口别名兜底识别 Name 行。
 		if _, ok := aliases[strings.ToLower(v)]; ok {
@@ -213,8 +231,12 @@ func wifiLinkSnapshot() []wifiLinkInfo {
 		if ip == "" && !isProbe {
 			continue
 		}
+		rate := p.RxRate
+		if p.TxRate > 0 && (rate == 0 || p.TxRate < rate) {
+			rate = p.TxRate
+		}
 		out = append(out, wifiLinkInfo{
-			Name: ifc.Name, Band: bandLabel(channelBand(p.Channel)), Channel: p.Channel, IP: ip, SSID: p.SSID,
+			Name: ifc.Name, Band: bandLabel(channelBand(p.Channel)), Channel: p.Channel, IP: ip, SSID: p.SSID, RateMbps: rate,
 		})
 	}
 	return out
