@@ -57,6 +57,9 @@ func ensureBackupDefaults(cfg *config, cfgPath string) {
 	if strings.TrimSpace(cfg.BackupRepo.Dir) == "" {
 		cfg.BackupRepo.Dir = filepath.Join(dir, "backups")
 	}
+	if strings.TrimSpace(cfg.BackupReposBase) == "" {
+		cfg.BackupReposBase = cfg.BackupRepo.Dir
+	}
 	if cfg.BackupRepo.Port <= 0 || cfg.BackupRepo.Port > 65535 {
 		cfg.BackupRepo.Port = 42995
 	}
@@ -413,6 +416,7 @@ func (a *app) yySyncCloud() error {
 }
 
 func (a *app) backupRoutes(mux *http.ServeMux) {
+	a.repoRoutes(mux)
 	// 备份管理页面：独立窗口页面（主界面点「电脑备份」时用系统浏览器另开一个窗口打开它）
 	mux.HandleFunc("/backup", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -446,10 +450,29 @@ func (a *app) backupRoutes(mux *http.ServeMux) {
 		}
 		a.mu.Lock()
 		cur := a.cfg.BackupRepo
+		curBase := strings.TrimSpace(a.cfg.BackupReposBase)
 		a.mu.Unlock()
-		if strings.TrimSpace(in.Dir) == "" {
-			in.Dir = cur.Dir
+		if curBase == "" {
+			curBase = cur.Dir
 		}
+		reqDir := filepath.Clean(strings.TrimSpace(in.Dir))
+		if strings.TrimSpace(in.Dir) == "" {
+			reqDir = filepath.Clean(cur.Dir)
+		}
+		newBase := curBase
+		newActive := cur.Dir
+		if strings.EqualFold(reqDir, filepath.Clean(curBase)) {
+			// 保存的是当前仓库根文件夹：保留当前选中的仓库（可能是根文件夹下的子仓库），只更新端口/账号等设置
+		} else if strings.EqualFold(filepath.Dir(reqDir), filepath.Clean(curBase)) &&
+			(repoMarkerExists(reqDir) || scanNativeRepo(reqDir).Backups > 0 || strings.EqualFold(reqDir, filepath.Clean(cur.Dir))) {
+			// 兼容直接传入某个子仓库目录：视为选择该仓库
+			newActive = reqDir
+		} else if strings.TrimSpace(in.Dir) != "" {
+			// 换了新的仓库根文件夹：默认仓库就是根文件夹本身
+			newBase = reqDir
+			newActive = reqDir
+		}
+		in.Dir = newActive
 		if in.Port <= 0 || in.Port > 65535 {
 			in.Port = cur.Port
 		}
@@ -460,6 +483,9 @@ func (a *app) backupRoutes(mux *http.ServeMux) {
 			in.Password = cur.Password
 		}
 		applyErr := a.applyBackupHub(in)
+		a.mu.Lock()
+		a.cfg.BackupReposBase = newBase
+		a.mu.Unlock()
 		if err := a.saveConfig(); err != nil {
 			httpErr(w, 500, err.Error())
 			return

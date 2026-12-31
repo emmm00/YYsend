@@ -122,6 +122,9 @@ type config struct {
 	// BackupRepo 是内置 WebDAV 备份仓库配置；BackupClient 是驱动平板魔改版
 	// DataBackup 的配对信息（仓库名/远程路径/restic 口令/adb 转发端口）。
 	BackupRepo   backuphub.Config   `json:"backupRepo"`
+	// BackupReposBase 是所有备份仓库所在的根文件夹；BackupRepo.Dir 是当前选中的仓库目录
+	// （默认仓库 = 根文件夹本身，其它仓库 = 根文件夹下的子文件夹）。
+	BackupReposBase string          `json:"backupReposBase,omitempty"`
 	BackupClient backupClientConfig `json:"backupClient"`
 }
 

@@ -116,6 +116,16 @@ input[readonly]{color:var(--ink2);background:#0c121b}
 .block{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:14px 14px 12px;margin-bottom:12px}
 .block h4{margin:0 0 4px;font-size:13.5px;font-weight:600}
 .block .desc{font-size:12px;color:var(--ink4);line-height:1.65;margin-bottom:10px}
+.repohead{display:flex;align-items:center;gap:10px;margin:2px 0 8px}
+.repolist{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.repocard{border:1px solid var(--line2);border-radius:12px;background:#0f1620;padding:11px 12px;cursor:pointer;text-align:left;color:inherit;transition:border-color .15s,background .15s}
+.repocard:hover{border-color:#3d556c;background:#121c29}
+.repocard.on{border-color:var(--accLine);background:rgba(46,230,166,.08);box-shadow:0 0 0 1px rgba(46,230,166,.25)}
+.repocard .rn{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;color:var(--ink)}
+.repocard .rn .rb{font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;background:rgba(46,230,166,.15);color:var(--acc);border:1px solid rgba(46,230,166,.3)}
+.repocard .rp{font-size:11.5px;color:var(--ink4);margin-top:5px;word-break:break-all;line-height:1.4}
+.repocard .rm{font-size:12px;color:var(--ink3);margin-top:7px}
+#hubAdv summary{cursor:pointer;font-size:13.5px;font-weight:600;color:var(--ink);padding:2px 0;user-select:none}
 .grid{display:grid;grid-template-columns:128px minmax(0,1fr);gap:9px 10px;align-items:center}
 .grid label{font-size:12.5px;color:var(--ink3)}
 .grid .inline{display:flex;gap:8px;align-items:center;min-width:0}
@@ -201,14 +211,28 @@ ul.urls li{padding:3px 0}
 
   <div class="view settings" id="v-settings" hidden>
     <div class="block">
+      <h4>备份仓库</h4>
+      <div class="desc">备份和恢复都使用下面选中的仓库。可以在同一个文件夹里建多个仓库，分开保存不同手机或不同用途的备份。</div>
+      <div class="repohead">
+        <span id="repoCount" class="hint">正在读取仓库…</span>
+        <span class="sp"></span>
+        <button class="btn sm acc" id="btnNewRepo">＋ 新增仓库</button>
+      </div>
+      <div class="repolist" id="repoList"></div>
+      <div class="hint" id="repoHint" style="margin-top:8px"></div>
+    </div>
+
+    <div class="block">
+      <details id="hubAdv">
+      <summary>高级设置（仓库文件夹、端口、账号）</summary>
+      <div class="desc" style="margin-top:10px">一般不用改。仓库文件夹是所有仓库所在的根目录；端口和账号改完需要保存。</div>
       <h4>电脑上的备份文件夹</h4>
-      <div class="desc">手机的备份保存在这里，恢复也从这里读取。一般不需要改，保持默认即可。</div>
       <div class="grid">
         <label>状态</label><div class="hint" id="hubStateText">—</div>
         <label>访问地址</label><div><ul class="urls" id="hubUrls"></ul></div>
         <label>启用</label><label class="switch"><input type="checkbox" id="hubEnabled"> <span>开启电脑备份</span></label>
         <label>端口</label><div class="inline"><input type="number" id="hubPort" min="1" max="65535" style="width:120px"></div>
-        <label>保存目录</label><div class="inline"><input type="text" id="hubDir" readonly class="mono"><button class="btn sm" id="btnHubPick">选择…</button><button class="btn sm" id="btnHubOpen">打开</button></div>
+        <label>仓库文件夹</label><div class="inline"><input type="text" id="hubDir" readonly class="mono"><button class="btn sm" id="btnHubPick">选择…</button><button class="btn sm" id="btnHubOpen">打开</button></div>
         <label>用户名</label><div class="inline"><input type="text" id="hubUser" spellcheck="false"></div>
         <label>密码</label><div class="inline"><input type="text" id="hubPass" spellcheck="false" class="mono"><button class="copy" id="btnCopyHubPass">复制</button></div>
       </div>
@@ -216,6 +240,7 @@ ul.urls li{padding:3px 0}
         <button class="btn acc" id="btnSaveHub">保存并应用</button>
         <span class="hint" id="hubLast"></span>
       </div>
+      </details>
     </div>
 
     <div class="block">
@@ -984,15 +1009,17 @@ function renderSettingsStatus(){
   }).join('') || '<li>—</li>';
   $('hubLast').textContent = hub.lastAt ? ('最近请求 ' + fmtTime(hub.lastAt) + ' · ' + (hub.lastMethod || '') + ' ' + (hub.lastPath || '') + ' → ' + (hub.lastStatus || '')) : '';
   var cl = S.client || {};
+  var rd = S.repoData || {}; var rn = '';
+  (rd.repos || []).forEach(function(x){ if(x.active) rn = x.name; });
   $('pairHint').innerHTML = '手机连接电脑后会自动完成设置。当前电脑地址：<span class="mono">' + esc(S.endpoint || '—') + '</span>' +
-    (cl.endpoint ? '（手动指定）' : '') + '<br>备份文件保存在上方「保存目录」里，其中的数据没有加密，请注意不要分享给别人。';
+    (cl.endpoint ? '（手动指定）' : '') + '<br>备份文件保存在当前使用的仓库' + (rn ? ('「' + esc(rn) + '」') : '') + '里，其中的数据没有加密，请注意不要分享给别人。';
 }
 function fillSettings(){
   if(!S.hub) return;
   var hub = S.hub;
   $('hubEnabled').checked = !!hub.enabled;
   $('hubPort').value = hub.port || 42995;
-  $('hubDir').value = hub.dir || '';
+  $('hubDir').value = S.repoBase || hub.dir || '';
   $('hubUser').value = hub.user || '';
   $('hubPass').value = (S.state && S.state.config && S.state.config.backupRepo) ? (S.state.config.backupRepo.password || '') : '';
   var cl = S.client || {};
@@ -1004,7 +1031,59 @@ function fillSettings(){
   $('cliUseUSB').checked = !!cl.useWifi;
   $('cliUsbPort').value = cl.usbPort || 42994;
   renderSettingsStatus();
+  loadRepos();
 }
+function loadRepos(){
+  api('GET', '/api/backup/repos', null, 15000).then(function(d){
+    S.repoData = d; S.repoBase = d.base || ''; S.repoActive = d.active || '';
+    if($('hubDir')) $('hubDir').value = S.repoBase || '';
+    renderRepos();
+    renderSettingsStatus();
+  }).catch(function(e){
+    var h = $('repoHint'); if(h) h.textContent = '读取仓库失败：' + ((e && e.message) || '未知错误');
+  });
+}
+function renderRepos(){
+  var d = S.repoData || {}; var list = d.repos || []; var box = $('repoList'); if(!box) return;
+  if($('repoCount')) $('repoCount').textContent = '当前文件夹共有 ' + list.length + ' 个仓库 · ' + (d.base || '');
+  var h = '';
+  for(var i = 0; i < list.length; i++){
+    var r = list[i];
+    h += '<button class="repocard' + (r.active ? ' on' : '') + '" data-repo-dir="' + esc(r.dir || '') + '" title="' + (r.active ? '当前正在使用' : '点击切换到该仓库') + '">' +
+      '<div class="rn">' + esc(r.name || '仓库') + (r.active ? ' <span class="rb">正在使用</span>' : '') + '</div>' +
+      '<div class="rp">' + esc(r.dir || '') + '</div>' +
+      '<div class="rm">' + (r.backupCount || 0) + ' 个备份' + (r.sizeBytes ? ' · ' + fmtBytes(r.sizeBytes) : '') + '</div></button>';
+  }
+  box.innerHTML = h || '<div class="hint">还没有仓库，点右上角「＋ 新增仓库」创建一个</div>';
+  if($('repoHint')) $('repoHint').textContent = '点击卡片切换仓库；备份和恢复到手机都会使用标着「正在使用」的仓库。';
+}
+function resetRepoSnapshots(){
+  S.snaps = []; S.snapsLoaded = false; S.selSnaps = {}; S.anchorSnaps = null; renderSnaps();
+  if(S.tab === 'restore'){ loadSnaps(); }
+}
+$('repoList').addEventListener('click', function(ev){
+  var card = ev.target && ev.target.closest ? ev.target.closest('.repocard') : null;
+  if(!card) return;
+  var dir = card.getAttribute('data-repo-dir');
+  if(!dir || dir === S.repoActive) return;
+  api('POST', '/api/backup/repos/select', { dir: dir }, 30000).then(function(d){
+    S.repoData = d; S.repoActive = d.active || ''; S.repoBase = d.base || S.repoBase;
+    renderRepos(); renderSettingsStatus();
+    var nm = (d.repos || []).filter(function(x){ return x.active; }).map(function(x){ return x.name; })[0] || '';
+    toast('已切换到「' + nm + '」，之后的备份和恢复都使用它', 'good');
+    resetRepoSnapshots(); refreshState();
+  }).catch(function(e){ toast((e && e.message) || '切换仓库失败', 'bad'); });
+});
+$('btnNewRepo').addEventListener('click', function(){
+  var name = prompt('新仓库名称（留空自动命名，例如：备用仓库）：', '');
+  if(name === null) return;
+  api('POST', '/api/backup/repos/new', { name: name }, 30000).then(function(d){
+    S.repoData = d; S.repoActive = d.active || ''; S.repoBase = d.base || S.repoBase;
+    renderRepos(); renderSettingsStatus();
+    toast('已创建' + (d.created ? ('「' + d.created + '」') : '新仓库') + '并切换到它', 'good');
+    resetRepoSnapshots(); refreshState();
+  }).catch(function(e){ toast((e && e.message) || '新增仓库失败', 'bad'); });
+});
 $('hubUrls').addEventListener('click', function(ev){
   var c = ev.target && ev.target.getAttribute ? ev.target.getAttribute('data-copy') : null;
   if(c) copyText(c);
@@ -1030,6 +1109,9 @@ $('btnSaveHub').addEventListener('click', function(){
   };
   api('POST', '/api/backup/hub', body, 20000).then(function(d){
     toast(d.status && d.status.running ? '备份仓库已保存并运行' : '已保存', d.status && d.status.running ? 'good' : '');
+    // 仓库根文件夹可能变了：清掉旧备份列表缓存并重新读取仓库
+    S.snaps = []; S.snapsLoaded = false; S.selSnaps = {}; renderSnaps();
+    if(S.tab === 'restore'){ loadSnaps(); }
     return refreshState();
   }).catch(function(e){ toast(e.message || '保存失败', 'bad'); refreshState(); }).then(function(){ b.disabled = false; fillSettings(); });
 });
