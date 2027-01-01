@@ -938,6 +938,18 @@ func (a *app) routes(mux *http.ServeMux) {
 		a.lastPing.Store(time.Now().UnixNano())
 		writeJSON(w, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("/api/open-github", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			httpErr(w, 405, "POST only")
+			return
+		}
+		const repo = "https://github.com/emmm00/YYsend"
+		if err := openURLInBrowser(repo); err != nil {
+			httpErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "url": repo})
+	})
 	// 原生「选择文件」对话框。
 	mux.HandleFunc("/api/pick-files", func(w http.ResponseWriter, r *http.Request) {
 		paths, err := pickFiles()

@@ -1,7 +1,12 @@
 package com.fishsend.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.wifi.p2p.WifiP2pDevice
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,6 +73,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -82,6 +88,7 @@ import com.fishsend.core.BackupServer
 import com.fishsend.core.JobState
 import com.fishsend.core.SendJob
 import com.fishsend.discovery.Peer
+import com.fishsend.discovery.P2pShare
 import com.fishsend.transfer.SendItem
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -108,6 +115,8 @@ private class SendState {
     var pendingRoot by mutableStateOf("")
     var pendingItems by mutableStateOf<List<SendItem>>(emptyList())
     var pendingTree by mutableStateOf<Uri?>(null)
+    // P2P 目标不能再拼 USB 反向隧道（那条隧道通往电脑，不是 P2P 对端手机）。
+    var targetIsP2p by mutableStateOf(false)
     // 目录遍历放到后台线程后，这里记「正在扫」，界面才不会看起来毫无反应。
     var scanning by mutableStateOf(false)
 
@@ -116,6 +125,7 @@ private class SendState {
     // 实际发给对端的地址：只要探测到 USB 反向隧道就自动拼上（不再让用户选），
     // Engine 会按逗号拆成 WiFi + USB 两条链路并发。
     fun sendAddr(): String {
+        if (targetIsP2p) return targetAddr
         val usb = Engine.usbPeer?.addr ?: return targetAddr
         if (targetAddr.isBlank()) return targetAddr
         if (targetAddr.split(',', '+').any { it.trim() == usb }) return targetAddr
@@ -126,6 +136,7 @@ private class SendState {
     fun selectPeer(p: Peer) {
         targetAddr = p.addrs.joinToString(",")
         targetName = p.announce.name
+        targetIsP2p = p.announce.type == "p2p"
     }
 
     fun clearPending() {
@@ -327,14 +338,43 @@ fun FlowBody(activity: ComponentActivity) {
 
 // ---------- 顶栏 ----------
 
+/** 申请「附近设备 / 位置」权限后触发 WiFi Direct 搜索，供慢速提示和 P2P 卡片共用。 */
+@Composable
+private fun rememberP2pStarter(): () -> Unit {
+    val ctx = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val ok = if (Build.VERSION.SDK_INT >= 33) {
+            res[Manifest.permission.NEARBY_WIFI_DEVICES] == true || res[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        } else {
+            res[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        }
+        if (ok) P2pShare.discover() else P2pShare.message = "需要授予「附近设备 / 位置」权限才能搜索 WiFi Direct 设备"
+    }
+    return {
+        val missing = ArrayList<String>()
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED
+        ) {
+            missing.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
+        if (missing.isEmpty()) P2pShare.discover() else launcher.launch(missing.toTypedArray())
+    }
+}
+
 /** 全局连接状态条：USB 反向隧道是否已连接 + 当前 WiFi 频段/频率。 */
 @Composable
 private fun ConnStatusStrip() {
+    val startP2p = rememberP2pStarter()
     val usb = Engine.usbPeer != null
     val hotspot = Engine.hotspotDirect
+    val p2p = P2pShare.connected
     val band = when (Engine.wifiBand) { "24" -> "2.4G"; "5" -> "5G"; "6" -> "6G"; else -> "" }
     val speedMbps = Engine.wifiLinkSpeedMbps
     val wifiText = when {
+        p2p -> "WiFi Direct 直连"
         hotspot -> "热点直连 · 电脑已连接"
         band.isNotBlank() -> "WiFi $band" + (if (Engine.wifiFreqMhz > 0) " · ${Engine.wifiFreqMhz} MHz" else "") +
             (if (speedMbps > 0) " · $speedMbps Mbps" else "")
@@ -344,17 +384,21 @@ private fun ConnStatusStrip() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("连接状态", fontSize = 10.5.sp, color = FishColors.textFaint)
             Spacer(Modifier.width(8.dp))
-            LinkChip(if (usb) "USB 已连接" else "USB 未连接", usb)
+            LinkChip(if (usb) "USB·电脑 已连接" else "USB·电脑 未连接", usb)
             Spacer(Modifier.width(7.dp))
-            LinkChip(wifiText, hotspot || band.isNotBlank())
+            LinkChip(wifiText, p2p || hotspot || band.isNotBlank())
         }
-        if (!hotspot && band.isNotBlank() && speedMbps > 0 && speedMbps < 400) {
+        if (!p2p && !hotspot && band.isNotBlank() && speedMbps > 0 && speedMbps < 400) {
             Spacer(Modifier.height(5.dp))
-            Text(
-                "WiFi 速率较慢（$speedMbps Mbps），建议手机开热点让电脑连接后再互传；" +
-                    "局域网互传不消耗移动流量，手机连着校园网时也可以开热点。",
-                color = Color(0xFFFFC04A), fontSize = 10.5.sp, lineHeight = 15.sp,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "WiFi 较慢（$speedMbps Mbps）：可用 WiFi Direct 直连（两台安卓不经过校园网），或开热点直连；局域网互传不消耗流量。",
+                    color = Color(0xFFFFC04A), fontSize = 10.5.sp, lineHeight = 15.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                PillButton("P2P 直连", primary = true, enabled = P2pShare.supported) { startP2p() }
+            }
         }
     }
 }
@@ -530,6 +574,95 @@ private fun LiveBar(visible: Boolean, job: SendJob?, onOpen: () -> Unit) {
 
 // ---------- 发送面板 ----------
 
+private fun p2pStatusText(status: Int): String = when (status) {
+    WifiP2pDevice.AVAILABLE -> "可连接"
+    WifiP2pDevice.INVITED -> "已邀请"
+    WifiP2pDevice.CONNECTED -> "已连接"
+    WifiP2pDevice.FAILED -> "连接失败"
+    WifiP2pDevice.UNAVAILABLE -> "不可用"
+    else -> "未知"
+}
+
+@Composable
+private fun P2pCard() {
+    val startSearch = rememberP2pStarter()
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(FishColors.surface1)
+            .border(1.dp, FishColors.hairline, RoundedCornerShape(20.dp))
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("WiFi Direct 直连", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = FishColors.textHi)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                when {
+                    !P2pShare.supported -> "设备不支持"
+                    P2pShare.connected -> if (P2pShare.isGroupOwner) "已建立（本机接收）" else "已连接"
+                    P2pShare.connecting -> "连接中…"
+                    P2pShare.searching -> "搜索中…"
+                    else -> "两台安卓绕过校园网直连"
+                },
+                fontSize = 12.5.sp,
+                color = if (P2pShare.connected) FishColors.ac else FishColors.textMute,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            if (P2pShare.connected) {
+                PillButton("断开") { P2pShare.disconnect() }
+            } else {
+                PillButton(if (P2pShare.searching) "搜索中…" else "搜索", primary = true,
+                    enabled = P2pShare.supported && !P2pShare.searching) { startSearch() }
+            }
+        }
+        Text(
+            "两台安卓设备直连，不走校园网 / 路由器；低速 WiFi 下会自动搜索并邀请匹配的 YYsend 设备。两台也都可以点「搜索」手动连接；接收方保持 YYsend 打开（系统弹窗点接受）即可。",
+            fontSize = 12.sp, color = FishColors.textMute, modifier = Modifier.padding(top = 4.dp),
+        )
+        Text(
+            "USB 通道只支持电脑 ↔ 安卓（依赖电脑端 adb）；两台安卓之间请用这里的 WiFi Direct 或热点，C to C 数据线不会建立连接。",
+            fontSize = 12.sp, color = FishColors.textMute, modifier = Modifier.padding(top = 2.dp),
+        )
+        if (P2pShare.message.isNotBlank()) {
+            Text(
+                P2pShare.message, fontSize = 12.sp,
+                color = if (P2pShare.connected) FishColors.ac else FishColors.textMute,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        if (!P2pShare.connected && P2pShare.devices.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            P2pShare.devices.forEach { d ->
+                key(d.address) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                d.name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                color = FishColors.textHi, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${d.address} · ${p2pStatusText(d.status)}", fontSize = 12.sp,
+                                color = FishColors.textMute, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        PillButton(if (P2pShare.connecting) "连接中…" else "连接", enabled = !P2pShare.connecting) {
+                            P2pShare.connect(d)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SendPane(activity: ComponentActivity) {
     val st = remember { SendState() }
@@ -542,6 +675,23 @@ private fun SendPane(activity: ComponentActivity) {
             val auto = Engine.peers.firstOrNull() ?: Engine.usbPeer
             if (auto != null) {
                 st.selectPeer(auto)
+            }
+        }
+    }
+
+    // P2P 一连上就强制切到 P2P 目标：client 直接用 groupOwnerIp；GO 等扫描出对端 IP 后自动选中。
+    // GO 还没找到对端时先清空旧目标（很可能还是之前选中的电脑），绝不把文件误发到电脑。
+    LaunchedEffect(P2pShare.connected, P2pShare.peerIp, P2pShare.connectedName) {
+        if (P2pShare.connected) {
+            if (P2pShare.peerIp.isNotBlank()) {
+                st.targetAddr = "${P2pShare.peerIp}:${com.fishsend.proto.Proto.DEFAULT_PORT}"
+                st.targetName = P2pShare.connectedName.ifBlank { "对方（P2P）" }
+                st.targetIsP2p = true
+                st.msg = ""
+            } else if (!st.targetIsP2p) {
+                st.targetAddr = ""
+                st.targetName = ""
+                st.msg = "WiFi Direct 已连接，正在查找 P2P 对端…"
             }
         }
     }
@@ -599,6 +749,8 @@ private fun SendPane(activity: ComponentActivity) {
 
         DeviceCard(st)
         Spacer(Modifier.height(12.dp))
+        P2pCard()
+        Spacer(Modifier.height(12.dp))
         SendCard(
             st = st,
             hasAll = hasAll,
@@ -632,7 +784,23 @@ private fun SendPane(activity: ComponentActivity) {
                 }
             },
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "GitHub 开源仓库：github.com/emmm00/YYsend",
+            fontSize = 12.sp, color = FishColors.ac,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    runCatching {
+                        activity.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/emmm00/YYsend"))
+                        )
+                    }
+                }
+                .padding(vertical = 6.dp),
+        )
+        Spacer(Modifier.height(16.dp))
     }
 
     if (showBrowser) {
@@ -770,7 +938,7 @@ private fun DeviceCard(st: SendState) {
             Text(
                 when {
                     st.targetAddr.isNotBlank() -> "已选 ${st.targetName}"
-                    Engine.usbPeer != null -> "USB 已连接"
+                    Engine.usbPeer != null -> "USB·电脑已连接"
                     Engine.peers.isEmpty() -> "正在搜索…"
                     else -> "${Engine.peers.size} 台在线"
                 },
@@ -816,7 +984,8 @@ private fun DeviceCard(st: SendState) {
                     RiseIn(40 + i * 45) {
                         PeerRow(
                             name = p.announce.name,
-                            sub = "${p.addr} · ${p.announce.type}" +
+                            sub = if (p.announce.type == "p2p") "${p.addr} · WiFi Direct 直连"
+                            else "${p.addr} · ${p.announce.type}" +
                                 if (p.addrs.size > 1) " · ${p.addrs.size} 个 WiFi 地址（自动多轨）" else "",
                             icon = if (p.announce.type.contains("win")) FishIcon.Monitor else FishIcon.Phone,
                             selected = st.targetAddr.split(',', '+').any { it.trim() == p.addr },
@@ -856,6 +1025,7 @@ private fun DeviceCard(st: SendState) {
                 if (a.isNotBlank()) {
                     st.targetAddr = if (a.contains(":")) a else "$a:42990"
                     st.targetName = a
+                    st.targetIsP2p = false
                 }
             })
         }

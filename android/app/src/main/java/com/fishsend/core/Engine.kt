@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.fishsend.discovery.Announce
 import com.fishsend.discovery.Discovery
+import com.fishsend.discovery.P2pShare
 import com.fishsend.discovery.Peer
 import com.fishsend.proto.Proto
 import com.fishsend.transfer.ReceiveOptions
@@ -148,6 +149,8 @@ object Engine {
         // logcat 在 OPPO 上会被系统通知刷没，出事后回头查不到异常文本。
         // 这里把落盘日志的目录定下来（getExternalFilesDir，adb 能直接拉）。
         DbgLog.init(ctx)
+        // WiFi Direct（Android↔Android 直连）管理器；收到广播后才能搜索/建组。
+        P2pShare.init(ctx)
     }
 
     fun saveSettings() {
@@ -242,7 +245,8 @@ object Engine {
         pollThread = Thread {
             while (running) {
                 try { Thread.sleep(1000) } catch (_: InterruptedException) { return@Thread }
-                val ps = discovery?.peers() ?: emptyList()
+                val ps = (discovery?.peers() ?: emptyList()).toMutableList()
+                P2pShare.virtualPeer(recvPort)?.let { ps.add(it) }
                 peers.clear(); peers.addAll(ps)
                 refreshWifiInfo()
             }
@@ -330,6 +334,15 @@ object Engine {
                 }
             } catch (_: Exception) {}
             hotspotDirect = hd
+            // 低速 WiFi（<400 Mbps）且不是热点直连时，自动尝试 WiFi Direct 直连：
+            // 只匹配已知 YYsend 设备名，并用 P2P 地址做先后裁决，避免误连和两端同时抢。
+            if (!hotspotDirect && !P2pShare.connected && !P2pShare.connecting &&
+                wifiBand.isNotBlank() && wifiLinkSpeedMbps in 1..399
+            ) {
+                P2pShare.considerAuto(
+                    peers.filter { it.announce.type != "p2p" }.map { it.announce.name }
+                )
+            }
         } catch (_: Exception) {}
     }
 
@@ -504,7 +517,8 @@ object Engine {
     /** 刷新：立刻发一轮组播 + 广播 + 单播探测，别等 2 秒节拍。 */
     fun refreshPeers() {
         discovery?.refresh()
-        val ps = discovery?.peers() ?: emptyList()
+        val ps = (discovery?.peers() ?: emptyList()).toMutableList()
+        P2pShare.virtualPeer(recvPort)?.let { ps.add(it) }
         peers.clear(); peers.addAll(ps)
     }
 

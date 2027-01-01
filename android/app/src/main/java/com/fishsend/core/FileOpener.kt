@@ -184,9 +184,21 @@ object FileOpener {
         val tries = ArrayList<Intent>()
         if (rel != null) {
             val docUri = Uri.parse("content://com.android.externalstorage.documents/document/" + Uri.encode("primary:$rel", "/:"))
+            // ColorOS 上直接 VIEW 目录会落到 ResolverActivity（弹「打开方式」）；显式指定系统
+            // DocumentsUI 的 FilesActivity 才能直接打开到 Download/yysend。
+            for (pkg in listOf("com.android.documentsui", "com.google.android.documentsui")) {
+                try {
+                    val explicit = Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(docUri, "vnd.android.document/directory")
+                        .setPackage(pkg)
+                    if (ctx.packageManager.resolveActivity(explicit, 0) != null) {
+                        ctx.startActivity(explicit.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+                        return null
+                    }
+                } catch (_: Exception) {}
+            }
             tries.add(Intent(Intent.ACTION_VIEW).setDataAndType(docUri, "vnd.android.document/directory"))
             tries.add(Intent(Intent.ACTION_VIEW).setData(docUri))
-            tries.add(Intent(Intent.ACTION_VIEW).setDataAndType(docUri, "*/*"))
         }
         tries.add(Intent(Intent.ACTION_VIEW).setDataAndType(uriFor(ctx, dir), "resource/folder"))
         for (it in tries) {

@@ -510,6 +510,7 @@ svg{display:block}
       <button class="navtab on" id="tabTransfer">传输文件</button>
       <button class="navtab" id="tabBackup">电脑备份</button>
     </div>
+    <button class="ticon" id="btnGitHub" title="GitHub 开源仓库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M21 3l-9 9"/><path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg></button>
     <button class="ticon" id="btnHist" title="传输记录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v6h6"/><path d="M12 7v5l3 2"/></svg></button>
     <button class="ticon" id="btnSet" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></svg></button>
     <div class="tsep"></div>
@@ -760,6 +761,7 @@ svg{display:block}
           <div>
             <div class="kv"><div class="k">版本</div><div class="v" id="aboutVer">--</div></div>
             <div class="kv"><div class="k">网页版</div><div class="v mono" id="aboutWeb" style="font-size:13px">--</div></div>
+            <div class="kv"><div class="k">开源仓库</div><div class="v"><a href="#" id="lnkGitHub" style="color:#5EEAD4;text-decoration:underline">github.com/emmm00/YYsend</a></div></div>
           </div>
         </div>
       </div>
@@ -1478,6 +1480,8 @@ function bind(){
     if(backupActive()){ backupTab('history'); return; }
     openSheet('hist');
   });
+  $('btnGitHub').addEventListener('click', function(){ fetch('/api/open-github', {method:'POST'}); });
+  $('lnkGitHub').addEventListener('click', function(e){ e.preventDefault(); fetch('/api/open-github', {method:'POST'}); });
   $('btnSet').addEventListener('click', function(){
     if(backupActive()){ backupTab('settings'); return; }
     openSheet('set');
