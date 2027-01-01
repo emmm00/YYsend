@@ -99,6 +99,8 @@ object Engine {
     var theme by mutableStateOf("ocean")
 
     val peers = mutableStateListOf<Peer>()
+    // peers 内容变化（例如 USB 主机的远程 WiFi IP 查询回来）时递增，通知界面重新选中多轨目标。
+    var peersVersion by mutableStateOf(0)
     val jobs = mutableStateListOf<SendJob>()
     val recv = RecvProgress()
     // speedHist：最近 60 拍（约 24 秒）的瞬时速度，单位 B/s，用来画速度曲线。
@@ -249,6 +251,7 @@ object Engine {
             while (running) {
                 try { Thread.sleep(1000) } catch (_: InterruptedException) { return@Thread }
                 peers.clear(); peers.addAll(mergedPeers())
+                peersVersion++
                 refreshWifiInfo()
             }
         }.apply { isDaemon = true; start() }
@@ -519,6 +522,7 @@ object Engine {
     fun refreshPeers() {
         discovery?.refresh()
         peers.clear(); peers.addAll(mergedPeers())
+        peersVersion++
     }
 
     /**
@@ -533,7 +537,8 @@ object Engine {
         val usb = UsbAdbHost.virtualPeer()
         if (usb != null) {
             val addrs = ArrayList<String>()
-            addrs.add(usb.addr)
+            // usb.addrs 里除了本地 ADB 代理，还包含经 ADB shell 查到的对方 p2p/wlan 地址。
+            addrs.addAll(usb.addrs)
             p2p?.let { addrs.addAll(it.addrs) }
             val nm = UsbAdbHost.deviceName.trim().lowercase()
             if (nm.isNotEmpty()) {

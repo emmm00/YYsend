@@ -508,12 +508,12 @@ class Receiver(private val opts: ReceiveOptions) {
     }
 
     private fun progressLoop(s: RecvSession) {
-        var lastBytes = 0L
-        var lastUsb = 0L
-        var lastWifi = 0L
-        var last24 = 0L
-        var last5 = 0L
-        var lastT = s.start
+        // 约 1 秒滑动窗口，消除按大块计数造成的「111 MB/s → 0」锯齿。
+        val totalWin = RateWindow()
+        val usbWin = RateWindow()
+        val wifiWin = RateWindow()
+        val win24 = RateWindow()
+        val win5 = RateWindow()
         while (!s.stopProgress.get()) {
             try { Thread.sleep(150) } catch (_: InterruptedException) { return }
             // sleep 之后再查一次：取消/完成正好发生在睡眠期间时，这条 receiving
@@ -525,13 +525,11 @@ class Receiver(private val opts: ReceiveOptions) {
             val wb = s.wifiBytes.get()
             val b24 = s.wifi24Bytes.get()
             val b5 = s.wifi5Bytes.get()
-            val dt = (now - lastT) / 1e9
-            val speed = if (dt > 0) (rb - lastBytes) / dt else 0.0
-            val usbSpeed = if (dt > 0) (ub - lastUsb) / dt else 0.0
-            val wifiSpeed = if (dt > 0) (wb - lastWifi) / dt else 0.0
-            val speed24 = if (dt > 0) (b24 - last24) / dt else 0.0
-            val speed5 = if (dt > 0) (b5 - last5) / dt else 0.0
-            lastBytes = rb; lastUsb = ub; lastWifi = wb; last24 = b24; last5 = b5; lastT = now
+            val speed = totalWin.rate(now, rb)
+            val usbSpeed = usbWin.rate(now, ub)
+            val wifiSpeed = wifiWin.rate(now, wb)
+            val speed24 = win24.rate(now, b24)
+            val speed5 = win5.rate(now, b5)
             val man = synchronized(s.laneLock) { s.man }
             // invoke 之前再确认一次：onCancel/onSessionDone 可能刚刚推完终态，
             // 这条迟到的 receiving 会把「已中断」覆盖回「正在接收」。

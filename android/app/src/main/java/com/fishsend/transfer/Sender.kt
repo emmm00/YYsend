@@ -157,7 +157,9 @@ private fun planLaneEndpoints(
     // 全是 USB 或全不是 USB 时加权没有意义，保持平均摊。
     if (usbIdx.isEmpty() || usbIdx.size == endpoints.size) return plan
     val others = endpoints.indices.filter { !isUsbEndpoint(endpoints[it]) }
-    var wifiLanes = if (lanes >= 6) 2 else 1
+    // USB（内嵌 ADB Host 代理）和 WiFi 单流都可能成为瓶颈：默认对半分，
+    // 例如 8 通道 = 4 USB + 4 WiFi；旧逻辑只给 WiFi 2 条，USB+WiFi 反而可能比纯 WiFi 慢。
+    var wifiLanes = if (lanes >= 4) lanes / 2 else 1
     // 多个 WiFi 端点（双频）时每个端点至少 1 条，别让某个端点饿死。
     if (others.size > wifiLanes) wifiLanes = others.size
     if (wifiLanes > lanes - 1) wifiLanes = lanes - 1
@@ -535,12 +537,12 @@ object Sender {
             }
             val stopProgress = AtomicBoolean(false)
             val progressThread = if (progress != null) Thread {
-                var lastBytes = 0L
-                var lastUsb = 0L
-                var lastWifi = 0L
-                var last24 = 0L
-                var last5 = 0L
-                var lastT = start
+                // 与 Receiver 一致：约 1 秒滑动窗口，速度曲线和数字不再随大块完成时刻抖动。
+                val totalWin = RateWindow()
+                val usbWin = RateWindow()
+                val wifiWin = RateWindow()
+                val win24 = RateWindow()
+                val win5 = RateWindow()
                 while (!stopProgress.get() && !stopped()) {
             try { Thread.sleep(150) } catch (_: InterruptedException) { return@Thread }
                     val now = System.nanoTime()
@@ -549,13 +551,11 @@ object Sender {
                     val wb = wifiBytes.get()
                     val b24 = wifi24Bytes.get()
                     val b5 = wifi5Bytes.get()
-                    val dt = (now - lastT) / 1e9
-                    val speed = if (dt > 0) (sb - lastBytes) / dt else 0.0
-                    val usbSpeed = if (dt > 0) (ub - lastUsb) / dt else 0.0
-                    val wifiSpeed = if (dt > 0) (wb - lastWifi) / dt else 0.0
-                    val speed24 = if (dt > 0) (b24 - last24) / dt else 0.0
-                    val speed5 = if (dt > 0) (b5 - last5) / dt else 0.0
-                    lastBytes = sb; lastUsb = ub; lastWifi = wb; last24 = b24; last5 = b5; lastT = now
+                    val speed = totalWin.rate(now, sb)
+                    val usbSpeed = usbWin.rate(now, ub)
+                    val wifiSpeed = wifiWin.rate(now, wb)
+                    val speed24 = win24.rate(now, b24)
+                    val speed5 = win5.rate(now, b5)
                     progress(SendStats("sending", totalSize, sb, items.size, doneFiles.get().toInt(),
                         speed, (now - start) / 1_000_000, addrStr, usbSpeed, wifiSpeed, speed24, speed5))
                 }

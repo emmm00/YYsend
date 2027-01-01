@@ -724,6 +724,12 @@ private fun UsbHostCard() {
             "两台安卓用支持数据的 C to C 线连接：本机当 USB 主机，对方打开「开发者选项 → USB 调试」，连接后在对方手机弹窗点「允许 USB 调试」。USB 会作为一条高速通道；如果同时连着 WiFi Direct 或同一 WiFi，会自动把 USB + WiFi 组成多轨发送。",
             fontSize = 12.sp, color = FishColors.textMute, modifier = Modifier.padding(top = 4.dp),
         )
+        if (Engine.usbPeer == null && !UsbAdbHost.connected && UsbAdbHost.deviceUsbConnected) {
+            Text(
+                "本机当前是 USB 从机（对方是主机）：USB 直连只能由主机端发起发送。若要从本机发送，请在手机的 OTG/USB 设置里把 USB 控制切到本机（或换 OTG 转接头）后重新连接；否则本次只能走 WiFi / P2P。",
+                fontSize = 12.sp, color = Color(0xFFFFC04A), modifier = Modifier.padding(top = 6.dp),
+            )
+        }
         if (UsbAdbHost.message.isNotBlank()) {
             Text(
                 UsbAdbHost.message, fontSize = 12.sp,
@@ -776,7 +782,10 @@ private fun SendPane(activity: ComponentActivity) {
 
     // 用户是被踢到系统设置里授权的，回来不触发重组，必须 ON_RESUME 重算
     // USB Host（C to C）连上后自动选中本地 ADB 代理 Peer；同样不拼电脑的 USB 隧道。
-    LaunchedEffect(UsbAdbHost.connected, UsbAdbHost.proxyPort, UsbAdbHost.deviceName, Engine.peers.size, P2pShare.peerIp) {
+    LaunchedEffect(
+        UsbAdbHost.connected, UsbAdbHost.proxyPort, UsbAdbHost.deviceName,
+        UsbAdbHost.peerIps, Engine.peersVersion, P2pShare.peerIp,
+    ) {
         if (UsbAdbHost.connected && UsbAdbHost.proxyPort > 0) {
             val p = Engine.peers.firstOrNull {
                 it.announce.type == "usbhost" && it.addrs.any { a -> a.startsWith("127.0.0.1:${UsbAdbHost.proxyPort}") }
@@ -1614,7 +1623,8 @@ private fun XferView(kind: String, onBack: () -> Unit) {
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PulseDot(accent, 7.dp)
+                    if (active) PulseDot(accent, 7.dp)
+                    else Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
                     Spacer(Modifier.width(7.dp))
                     Text(
                         when {
@@ -1734,6 +1744,7 @@ private fun XferView(kind: String, onBack: () -> Unit) {
                             if (send) {
                                 val id = j?.id
                                 if (id != null) Engine.cancelJob(id)
+                                onBack()
                             } else {
                                 askStop = true
                             }

@@ -18,8 +18,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.fishsend.discovery.Announce
 import com.fishsend.discovery.Peer
+import com.fishsend.core.DbgLog
+import com.fishsend.core.Engine
 import java.io.File
 import java.net.InetAddress
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 
@@ -61,6 +65,9 @@ object UsbAdbHost {
     // 本机作为被连接方（设备端）时，系统 USB_STATE 广播会告诉我们当前是否连着主机且开启了 adb。
     var deviceUsbConnected by mutableStateOf(false)
     var deviceName by mutableStateOf("")
+    // 通过 ADB shell 查到的对方 WiFi/P2P IPv4（192.168.49.100、10.x 等），
+    // 与本机在同一网段的才加入，作为 USB 代理之外的 WiFi 多轨端点。
+    var peerIps by mutableStateOf(listOf<String>())
     var message by mutableStateOf("用支持数据的 C to C 线连接另一台安卓；对方需要打开「USB 调试」，连接后请在对方手机点「允许 USB 调试」。")
 
     private const val DEFAULT_MSG = "用支持数据的 C to C 线连接另一台安卓；对方需要打开「USB 调试」，连接后请在对方手机点「允许 USB 调试」。"
@@ -239,6 +246,7 @@ object UsbAdbHost {
                         Thread { bridge(s, conn) }.apply { isDaemon = true; start() }
                     }
                 }.apply { isDaemon = true; start() }
+                Thread { queryPeerIps(conn) }.apply { isDaemon = true; start() }
             } catch (e: Exception) {
                 runCatching { connection?.close() }
                 connection = null
@@ -293,6 +301,7 @@ object UsbAdbHost {
         proxyPort = 0
         usbSpeedMbps = 0
         usbSpeedText = ""
+        peerIps = emptyList()
         runCatching { server?.close() }
         server = null
         runCatching { connection?.close() }
@@ -305,7 +314,112 @@ object UsbAdbHost {
         if (!connected || proxyPort <= 0) return null
         val nm = deviceName.ifBlank { "对方" }
         val announce = Announce("$nm（USB 直连）", "usbhost", proxyPort, "usbhost-$proxyPort")
-        return Peer(announce, "127.0.0.1:$proxyPort", "127.0.0.1", System.currentTimeMillis())
+        val addrs = ArrayList<String>()
+        addrs.add("127.0.0.1:$proxyPort")
+        for (ip in peerIps) addrs.add("$ip:$TARGET_PORT")
+        return Peer(announce, "127.0.0.1:$proxyPort", "127.0.0.1", System.currentTimeMillis(), addrs.distinct())
+    }
+
+    /**
+     * USB 主机通过 ADB shell 问对方有哪些 wlan/p2p 地址。
+     * 这样 USB 连上时不必等 P2P GO 扫描完，也不依赖设备名匹配；
+     * 只有当对方地址和本机某个上网接口在同一网段时才加入（校园网客户端隔离的地址会被发送端探测剔除）。
+     */
+    private fun queryPeerIps(conn: AdbConnection) {
+        for (attempt in 0 until 3) {
+            if (!connected) return
+            val found = queryPeerIpsOnce(conn)
+            if (found.isNotEmpty()) {
+                DbgLog.i(appCtx, "USB remote wifi ips=${found.joinToString(",")}")
+                handler.post {
+                    if (connected) {
+                        peerIps = found
+                        // 立刻把新地址并入 USB 直连 Peer，不等 1 秒轮询。
+                        Engine.refreshPeers()
+                    }
+                }
+                return
+            }
+            try { Thread.sleep(1500) } catch (_: InterruptedException) { return }
+        }
+        DbgLog.i(appCtx, "USB remote wifi ips: none")
+    }
+
+    private fun queryPeerIpsOnce(conn: AdbConnection): List<String> {
+        var stream: AdbStream? = null
+        return try {
+            stream = conn.open("shell:ip -4 -o addr show scope global 2>/dev/null")
+            val sb = StringBuilder()
+            val buf = ByteArray(4096)
+            val deadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < deadline) {
+                val n = stream.inputStream.read(buf)
+                if (n < 0) break
+                sb.append(String(buf, 0, n))
+            }
+            val local = localIpv4Subnets()
+            val lines = sb.toString().split('\n')
+            val re = Regex("^\\s*\\d+:\\s+(\\S+)\\s+inet\\s+(\\d+\\.\\d+\\.\\d+\\.\\d+)/(\\d+)")
+            val p2p = ArrayList<String>()
+            val wifi = ArrayList<String>()
+            for (line in lines) {
+                val m = re.find(line.trimEnd('\r')) ?: continue
+                val itf = m.groupValues[1]
+                val ip = m.groupValues[2]
+                val isWifiItf = itf.startsWith("p2p") || itf.startsWith("wlan") ||
+                    itf.startsWith("swlan") || itf.startsWith("ap")
+                if (!isWifiItf) continue
+                if (ip.startsWith("127.") || ip.startsWith("169.254.")) continue
+                if (!inLocalSubnet(ip, local)) continue
+                if (itf.startsWith("p2p")) { if (ip !in p2p) p2p.add(ip) }
+                else { if (ip !in wifi) wifi.add(ip) }
+            }
+            (p2p + wifi).take(3)
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            runCatching { stream?.close() }
+        }
+    }
+
+    private fun localIpv4Subnets(): List<Pair<Int, Int>> {
+        val out = ArrayList<Pair<Int, Int>>()
+        try {
+            val all = NetworkInterface.getNetworkInterfaces() ?: return out
+            while (all.hasMoreElements()) {
+                val ni = all.nextElement()
+                if (!ni.isUp || ni.isLoopback) continue
+                for (ia in ni.interfaceAddresses) {
+                    val a = ia.address
+                    if (a is Inet4Address && !a.isLoopbackAddress && !a.isLinkLocalAddress) {
+                        ipv4ToInt(a.hostAddress ?: continue)?.let { out.add(it to ia.networkPrefixLength.toInt()) }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    private fun inLocalSubnet(ip: String, local: List<Pair<Int, Int>>): Boolean {
+        val r = ipv4ToInt(ip) ?: return false
+        for ((l, p) in local) {
+            if (p <= 0) continue
+            val mask = if (p >= 32) -1 else (-1 shl (32 - p))
+            if ((l and mask) == (r and mask)) return true
+        }
+        return false
+    }
+
+    private fun ipv4ToInt(ip: String): Int? {
+        val p = ip.split('.')
+        if (p.size != 4) return null
+        var v = 0
+        for (s in p) {
+            val n = s.toIntOrNull() ?: return null
+            if (n !in 0..255) return null
+            v = (v shl 8) or n
+        }
+        return v
     }
 
     private fun findAdbInterface(dev: UsbDevice): UsbInterface? {
@@ -325,6 +439,35 @@ object UsbAdbHost {
 
     /** 读 sysfs 估算 USB 链路速率（Mbps）：480=USB2.0，5000=USB3.0。读不到返回 0。 */
     private fun detectUsbSpeed(dev: UsbDevice): Int {
+        val direct = detectUsbSpeedDirect(dev)
+        if (direct > 0) return direct
+        // 主机端 sysfs 常被 SELinux 挡住：如果 YYsend 已有 root，用 su 再读一次（仍失败则返回 0）。
+        return try {
+            val cmd = "for d in /sys/bus/usb/devices/*; do echo \"\$d \$(cat \$d/busnum 2>/dev/null) \$(cat \$d/devnum 2>/dev/null) \$(cat \$d/idVendor 2>/dev/null) \$(cat \$d/idProduct 2>/dev/null) \$(cat \$d/speed 2>/dev/null)\"; done"
+            val lines = com.fishsend.core.RootShell.exec(cmd, 8) ?: return 0
+            val parts = dev.deviceName.trim('/').split('/')
+            val bus = parts.getOrNull(parts.size - 2)?.toIntOrNull()
+            val devNum = parts.lastOrNull()?.toIntOrNull()
+            val vid = String.format("%04x", dev.vendorId)
+            val pid = String.format("%04x", dev.productId)
+            for (line in lines) {
+                val f = line.trim().split(Regex("\\s+"))
+                if (f.size < 6) continue
+                val speed = f[5].toDoubleOrNull()?.toInt() ?: 0
+                if (speed <= 0) continue
+                val b = f[1].toIntOrNull()
+                val dn = f[2].toIntOrNull()
+                val v = f[3].lowercase()
+                val p = f[4].lowercase()
+                if ((bus != null && devNum != null && b == bus && dn == devNum) || (v == vid && p == pid)) return speed
+            }
+            0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun detectUsbSpeedDirect(dev: UsbDevice): Int {
         return try {
             val parts = dev.deviceName.trim('/').split('/')
             val bus = parts.getOrNull(parts.size - 2)?.toIntOrNull()

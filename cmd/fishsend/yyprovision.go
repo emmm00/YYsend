@@ -15,8 +15,8 @@ import (
 // 平板端只需安装 YYsend 本体（com.fishsend），备份/恢复能力内置在 APK 内。
 
 const (
-	yyApkVersionCode = 10500
-	yyApkVersionName = "1.5.0"
+yyApkVersionCode = 10501
+yyApkVersionName = "1.5.1"
 )
 
 // yyNeedRootError 表示平板端 YYsend 还没有 root 权限（首次需在 KernelSU / 超级用户里允许 YYsend）。
