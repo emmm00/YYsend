@@ -20,6 +20,7 @@ import com.fishsend.discovery.Announce
 import com.fishsend.discovery.Peer
 import com.fishsend.core.DbgLog
 import com.fishsend.core.Engine
+import com.fishsend.core.RootShell
 import java.io.File
 import java.net.InetAddress
 import java.net.Inet4Address
@@ -68,6 +69,12 @@ object UsbAdbHost {
     // 通过 ADB shell 查到的对方 WiFi/P2P IPv4（192.168.49.100、10.x 等），
     // 与本机在同一网段的才加入，作为 USB 代理之外的 WiFi 多轨端点。
     var peerIps by mutableStateOf(listOf<String>())
+    // 软件切换 USB 主/从机：借 root 写 /sys/class/usb_role/*/role。
+    var usbRole by mutableStateOf("")
+    // null=检测中；false=没有 root（不显示切换按钮，只显示当前连接角色）；true=可切换
+    var roleSupported by mutableStateOf<Boolean?>(null)
+    var roleBusy by mutableStateOf(false)
+    var roleMessage by mutableStateOf("")
     var message by mutableStateOf("用支持数据的 C to C 线连接另一台安卓；对方需要打开「USB 调试」，连接后请在对方手机点「允许 USB 调试」。")
 
     private const val DEFAULT_MSG = "用支持数据的 C to C 线连接另一台安卓；对方需要打开「USB 调试」，连接后请在对方手机点「允许 USB 调试」。"
@@ -138,13 +145,26 @@ object UsbAdbHost {
                 if (!connected && !connecting) scan()
             }
         }.apply { isDaemon = true; start() }
+        // 启动时后台识别当前 USB 角色和是否有 root：只读，不会改动正在使用的连接。
+        Thread {
+            val ok = RootShell.available()
+            handler.post { if (roleSupported == null) roleSupported = ok }
+            if (ok) {
+                val r = RootShell.exec(ROLE_READ_CMD, 8)?.let { parseRole(it) } ?: ""
+                if (r == "host" || r == "device") handler.post { usbRole = r }
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     private fun handleUsbState(intent: Intent?) {
         if (intent == null) return
         val connectedNow = intent.getBooleanExtra("connected", false)
         val adbOn = try { intent.getBooleanExtra("adb", false) } catch (_: Exception) { false }
-        handler.post { deviceUsbConnected = connectedNow && adbOn }
+        handler.post {
+            deviceUsbConnected = connectedNow && adbOn
+            // 本机作为 USB 设备连着主机且开启了 adb：角色是从机。
+            if (connectedNow && adbOn && !connected && !roleBusy) usbRole = "device"
+        }
     }
 
     /** 手动「重新检测」：允许重新弹一次 USB 权限框。 */
@@ -236,6 +256,7 @@ object UsbAdbHost {
                 proxyPort = srv.localPort
                 deviceName = nm
                 connected = true
+                usbRole = "host"
                 connecting = false
                 handler.post {
                     message = "USB 直连已连接（$nm）：已自动选中「$nm（USB 直连）」，选好内容点发送即可。"
@@ -318,6 +339,95 @@ object UsbAdbHost {
         addrs.add("127.0.0.1:$proxyPort")
         for (ip in peerIps) addrs.add("$ip:$TARGET_PORT")
         return Peer(announce, "127.0.0.1:$proxyPort", "127.0.0.1", System.currentTimeMillis(), addrs.distinct())
+    }
+
+    /** 当前 USB 角色：host=主机 / device=从机 / 空=未知。 */
+    fun currentRole(): String {
+        if (usbRole == "host" || usbRole == "device") return usbRole
+        if (connected) return "host"
+        if (deviceUsbConnected) return "device"
+        return ""
+    }
+
+    private const val ROLE_READ_CMD =
+        "for f in /sys/class/usb_role/*/role; do cat \"\$f\" 2>/dev/null; done; " +
+            "dumpsys usb 2>/dev/null | grep -m1 -o 'data_role=[a-z]*'; true"
+
+    private fun parseRole(lines: List<String>): String {
+        for (raw in lines) {
+            val s = raw.trim()
+            if (s == "host" || s == "device" || s == "none") return s
+            if (s.startsWith("data_role=")) {
+                val v = s.substringAfter("data_role=").trim()
+                if (v == "host" || v == "device" || v == "none") return v
+            }
+        }
+        return ""
+    }
+
+    /**
+     * 用软件按钮切换本机 USB 角色（USB 主机 ⇄ USB 从机）。
+     *
+     * Android 没有向普通 App 开放角色切换接口（UsbManager.setUsbRole 是系统 API），
+     * 所以这里在已授权 root 的机型上直接写 sysfs usb_role 节点；没有 root 会给出明确提示，
+     * 仍需用系统 OTG 设置或 OTG 转接头。切换后本机 USB 连接会短暂断开，属正常现象。
+     */
+    fun switchUsbRole() {
+        if (roleBusy) return
+        roleBusy = true
+        roleMessage = "正在读取当前 USB 角色…"
+        Thread {
+            var newRole = ""
+            var updateMessage = ""
+            var switched = false
+            var toDevice = false
+            try {
+                val before = RootShell.exec(ROLE_READ_CMD, 8)
+                if (before == null) {
+                    updateMessage = "读取 USB 角色失败：需要给 YYsend 授予 root 权限；没有 root 时请在系统 OTG/USB 设置里切换，或使用 OTG 转接头。"
+                    return@Thread
+                }
+                val cur = parseRole(before)
+                usbRole = cur
+                if (cur != "host" && cur != "device") {
+                    updateMessage = "无法确定当前 USB 角色（未知）。设备可能不支持 sysfs usb_role 切换。"
+                    return@Thread
+                }
+                val target = if (cur == "host") "device" else "host"
+                toDevice = target == "device"
+                val writeCmd = "for f in /sys/class/usb_role/*/role; do echo $target > \"\$f\" 2>/dev/null; done; true"
+                RootShell.exec(writeCmd, 8)
+                Thread.sleep(1200)
+                val after = RootShell.exec(ROLE_READ_CMD, 8)
+                newRole = parseRole(after ?: emptyList())
+                if (newRole == target) {
+                    switched = true
+                    updateMessage = if (target == "host")
+                        "已切换为 USB 主机：请确认对方是从机并已开启 USB 调试，等待自动连接。"
+                    else
+                        "已切换为 USB 从机：要让本机发送，请在对方设备点「切为主机」，连接后由对方发起发送。"
+                    DbgLog.i(appCtx, "USB role switched $cur -> $newRole")
+                } else {
+                    updateMessage = "切换未生效（当前=${newRole.ifBlank { "未知" }}）。可能被系统/USB 控制器拒绝，或需要重新插线。"
+                    DbgLog.i(appCtx, "USB role switch failed cur=$cur target=$target after=$newRole")
+                }
+            } catch (e: Exception) {
+                updateMessage = "切换 USB 角色失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                handler.post {
+                    usbRole = newRole
+                    roleMessage = updateMessage
+                    roleBusy = false
+                    if (switched && toDevice) {
+                        // 从主机切到从机后本地 ADB 主机通道已失效，清掉旧状态；对方切主机后会重新枚举。
+                        runCatching { disconnect() }
+                        message = "USB 已切换为从机：请在对方设备点「切为主机」，连接后由对方发起发送。"
+                    } else if (switched) {
+                        message = "USB 已切换为主机：请确认对方是从机并已开启 USB 调试，等待自动连接。"
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     /**

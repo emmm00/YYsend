@@ -157,13 +157,25 @@ private fun planLaneEndpoints(
     // 全是 USB 或全不是 USB 时加权没有意义，保持平均摊。
     if (usbIdx.isEmpty() || usbIdx.size == endpoints.size) return plan
     val others = endpoints.indices.filter { !isUsbEndpoint(endpoints[it]) }
-    // USB（内嵌 ADB Host 代理）和 WiFi 单流都可能成为瓶颈：默认对半分，
-    // 例如 8 通道 = 4 USB + 4 WiFi；旧逻辑只给 WiFi 2 条，USB+WiFi 反而可能比纯 WiFi 慢。
-    var wifiLanes = if (lanes >= 4) lanes / 2 else 1
+    // 内嵌 C-to-C 主机按检测到的 USB 链路速率自适应分 lane：
+    //   USB2.0（480）→ 2 条起（8 通道=2 USB+6 WiFi，实测最快）；
+    //   USB3.0（5000）→ 对半分；USB3.1/3.2 继续多给 USB。
+    // 读不到速率（0，常见于无 root）按 USB2.0 保守处理；可选 WiFi 端点多时先保证每个端点 1 条。
+    val embeddedUsb = com.fishsend.adb.UsbAdbHost.connected
+    val sp = com.fishsend.adb.UsbAdbHost.usbSpeedMbps
+    var usbLanes = when {
+        !embeddedUsb -> lanes / 2
+        sp >= 20000 -> (lanes * 3) / 4
+        sp >= 10000 -> (lanes * 5) / 8
+        sp >= 5000 -> lanes / 2
+        else -> maxOf(2, lanes / 4)
+    }
+    usbLanes = usbLanes.coerceIn(1, lanes - 1)
+    var wifiLanes = lanes - usbLanes
     // 多个 WiFi 端点（双频）时每个端点至少 1 条，别让某个端点饿死。
     if (others.size > wifiLanes) wifiLanes = others.size
     if (wifiLanes > lanes - 1) wifiLanes = lanes - 1
-    val usbLanes = lanes - wifiLanes
+    usbLanes = lanes - wifiLanes
     if (usbLanes < 1) return plan
     // USB 端点轮流铺满前 usbLanes 条，其余给 WiFi 端点。
     for (i in 0 until usbLanes) plan[i] = usbIdx[i % usbIdx.size]
@@ -220,6 +232,8 @@ object Sender {
         if (!opts.noCRC) flags = flags or Proto.FLAG_CRC
         if (!opts.noMTime) flags = flags or Proto.FLAG_KEEP_MTIME
         if (opts.strictHash) flags = flags or Proto.FLAG_XXHASH
+        // 新接收端会定期回传真实接收进度；旧接收端忽略该标志，自动退回本地统计。
+        flags = flags or Proto.FLAG_PROGRESS
 
         val firstErr = AtomicReference<Throwable?>(null)
         // aborted = 发送端自己出错（连接失败、对端拒绝、超时……）；
@@ -471,6 +485,13 @@ object Sender {
 
             val ackCh = LinkedBlockingQueue<ManifestAck>(1)
             val sessAckCh = LinkedBlockingQueue<SessionAck>(1)
+            // 接收端回传的真实进度（T_PROGRESS）；-1 表示从未收到，回退本地 sentBytes 统计。
+            val peerBytes = AtomicLong(-1)
+            val peerDoneFiles = AtomicLong(0)
+            val peerUsb = AtomicLong(0)
+            val peer24 = AtomicLong(0)
+            val peer5 = AtomicLong(0)
+            val peerProgressAt = AtomicLong(0)
             // control readers on every lane
             val controlThreads = ArrayList<Thread>()
             for (l in ls) {
@@ -498,6 +519,22 @@ object Sender {
                                 Proto.T_ERROR -> {
                                     val o = org.json.JSONObject(String(f.payload, Charsets.UTF_8))
                                     fail(RuntimeException("receiver error ${o.optInt("code")}: ${o.optString("msg")}"))
+                                }
+                                Proto.T_PROGRESS -> {
+                                    if (f.payload.size >= 40) {
+                                        val bb = ByteBuffer.wrap(f.payload).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                                        val total = bb.long
+                                        val done = bb.long
+                                        val usb = bb.long
+                                        val b24 = bb.long
+                                        val b5 = bb.long
+                                        peerBytes.set(total)
+                                        peerDoneFiles.set(done)
+                                        peerUsb.set(usb)
+                                        peer24.set(b24)
+                                        peer5.set(b5)
+                                        peerProgressAt.set(System.nanoTime())
+                                    }
                                 }
                             }
                         }
@@ -537,12 +574,16 @@ object Sender {
             }
             val stopProgress = AtomicBoolean(false)
             val progressThread = if (progress != null) Thread {
-                // 与 Receiver 一致：约 1 秒滑动窗口，速度曲线和数字不再随大块完成时刻抖动。
+                // 与 Receiver 一致：约 1 秒滑动窗口。两套窗口：本地发送统计 + 接收端回传统计。
                 val totalWin = RateWindow()
                 val usbWin = RateWindow()
                 val wifiWin = RateWindow()
                 val win24 = RateWindow()
                 val win5 = RateWindow()
+                val pTotalWin = RateWindow()
+                val pUsbWin = RateWindow()
+                val pWin24 = RateWindow()
+                val pWin5 = RateWindow()
                 while (!stopProgress.get() && !stopped()) {
             try { Thread.sleep(150) } catch (_: InterruptedException) { return@Thread }
                     val now = System.nanoTime()
@@ -556,8 +597,22 @@ object Sender {
                     val wifiSpeed = wifiWin.rate(now, wb)
                     val speed24 = win24.rate(now, b24)
                     val speed5 = win5.rate(now, b5)
-                    progress(SendStats("sending", totalSize, sb, items.size, doneFiles.get().toInt(),
-                        speed, (now - start) / 1_000_000, addrStr, usbSpeed, wifiSpeed, speed24, speed5))
+                    // 新接收端每 150ms 回传真实进度：超过 1.5 秒没回传就回退本地统计。
+                    val hasPeer = peerBytes.get() >= 0 && (now - peerProgressAt.get()) < 1_500_000_000L
+                    if (hasPeer) {
+                        val pt = peerBytes.get()
+                        val p24 = peer24.get()
+                        val p5 = peer5.get()
+                        val pSpeed = pTotalWin.rate(now, pt)
+                        val pUsb = pUsbWin.rate(now, peerUsb.get())
+                        val p24Speed = pWin24.rate(now, p24)
+                        val p5Speed = pWin5.rate(now, p5)
+                        progress(SendStats("sending", totalSize, pt, items.size, peerDoneFiles.get().toInt(),
+                            pSpeed, (now - start) / 1_000_000, addrStr, pUsb, p24Speed + p5Speed, p24Speed, p5Speed))
+                    } else {
+                        progress(SendStats("sending", totalSize, sb, items.size, doneFiles.get().toInt(),
+                            speed, (now - start) / 1_000_000, addrStr, usbSpeed, wifiSpeed, speed24, speed5))
+                    }
                 }
             }.apply { isDaemon = true; start() } else null
 

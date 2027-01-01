@@ -7,11 +7,11 @@ YYsend 是一个开源的小工具组合：电脑端（Go + WebView2，单文件
 ![PC 电脑备份界面](docs/screenshots/pc-backup-list.png)
 ![Android 手机端备份进度](docs/screenshots/android-backup-progress.png)
 
-## 直接下载（最新版 v1.5.1）
+## 直接下载（最新版 v1.5.3）
 
-- Windows 电脑端：[YYsend.exe](https://github.com/emmm00/YYsend/releases/download/v1.5.1/YYsend.exe)
-- Android 手机端：[YYsend.apk](https://github.com/emmm00/YYsend/releases/download/v1.5.1/YYsend.apk)
-- 使用说明：[YYsend-user-guide.txt](https://github.com/emmm00/YYsend/releases/download/v1.5.1/YYsend-user-guide.txt)
+- Windows 电脑端：[YYsend.exe](https://github.com/emmm00/YYsend/releases/download/v1.5.3/YYsend.exe)
+- Android 手机端：[YYsend.apk](https://github.com/emmm00/YYsend/releases/download/v1.5.3/YYsend.apk)
+- 使用说明：[YYsend-user-guide.txt](https://github.com/emmm00/YYsend/releases/download/v1.5.3/YYsend-user-guide.txt)
 
 所有版本见 [Releases](https://github.com/emmm00/YYsend/releases)。
 ## 功能特性
@@ -20,12 +20,13 @@ YYsend 是一个开源的小工具组合：电脑端（Go + WebView2，单文件
 - 局域网自动发现对端（UDP 组播/广播 + 单播兜底），也可手动填写地址。
 - **多轨并发**：WiFi 2.4G / 5G / USB 等多端点同时拆流传输，动态建连、失败自动剔除；USB 线 + `adb reverse` 走 127.0.0.1 回环高速通道。
 - **平稳的速度曲线**：发送/接收速度用约 1 秒滑动窗口统计，不再因为大块计数出现「111 MB/s → 0 → 111 MB/s」的锯齿；平均速度与实时速度、曲线一致。
+- **两端实时数据一致**：v1.5.3 起新接收端每 150ms 把真实接收字节、完成文件数和 USB/2.4G/5G 分流进度回传给发送端（`FLAG_PROGRESS` + `T_PROGRESS`），发送端实时数字直接采用接收端口径；旧版对端不支持时自动回退发送端本地统计。
 - 断点续传、CRC32 / XXHash64 校验、大文件多连接条带化并行、海量小文件零往返流水线（协议细节见 [PROTOCOL.md](PROTOCOL.md)）。
 - 安卓分享发送：其他 App 分享文件到 YYsend，可随机读的来源直接发送；只有一次性/管道型等不可 seek 的 `content://` 才先落到缓存；45 秒无进展自动中止，避免“第一次卡住、取消后才成功”。
 - 安卓接收目录默认 `Download/yysend`（公共下载目录，文件管理器直接可见），首次启动引导授予「所有文件访问」权限。
 - **双端 WiFi 速率显示**：电脑端传输页/备份页和手机端顶部都会显示当前 WiFi 频段与链路速率（Mbps）；低于 400 Mbps 时提示可让手机开热点直连（局域网互传不消耗移动流量，手机连着校园网时也可以开热点）。电脑已经连在手机热点上时，手机端会显示「热点直连 · 电脑已连接」，不再用主 WiFi 的速率误报慢速。
 - **WiFi Direct 直连（Android↔Android）**：两台安卓设备都连着慢校园网时，低速 WiFi 下会自动搜索并邀请匹配的 YYsend 设备直连（也可点慢速提示里的「P2P 直连」或「WiFi Direct 直连」卡片手动搜索/连接），不经过校园网 AP；发送方连上后自动选中 P2P 虚拟设备，接收方保持 YYsend 打开并接受一次系统邀请即可。
-- **USB 直连（C to C，内嵌 ADB Host）**：两台安卓用支持数据的 C to C 线连接，一台当 USB 主机，另一台开启 USB 调试并允许授权后即可直传；主机端自动检测 USB/ADB 设备（无需手动重新检测），没开调试时提示去对方手机开启；连接成功后设备列表出现「xxx（USB 直连）」。USB 是一轨，同时连着 WiFi Direct 或同一 WiFi 时会自动合并成 USB + WiFi 多轨（v1.5.1 起主机通过 ADB 读取对方实际 wlan/P2P 地址并合并，不依赖 P2P 扫描时序），8 通道时 USB/WiFi 对半分，并分别显示 USB、2.4G/5G 速度；卡片会显示 USB 2.0/3.0 链路速率提示。接收端支持「停止接收」确认弹窗（保留并停止 / 不保留并停止 / 继续接收），停止时会通知发送端立即中止。
+- **USB 直连（C to C，内嵌 ADB Host）**：两台安卓用支持数据的 C to C 线连接，一台当 USB 主机，另一台开启 USB 调试并允许授权后即可直传；主机端自动检测 USB/ADB 设备（无需手动重新检测），没开调试时提示去对方手机开启；连接成功后设备列表出现「xxx（USB 直连）」。USB 是一轨，同时连着 WiFi Direct 时自动组成 USB + P2P 多轨（v1.5.1 起主机通过 ADB 读取对方实际 P2P/wlan 地址；v1.5.2 起 P2P 可用时只保留 USB + P2P，不再同时带更慢的校园网 wlan）。C-to-C 的 USB lane 按检测到的链路速率自适应（v1.5.3）：USB2 占 2 条、其余 6 条给 P2P；USB3.0 对半分；USB3.1/3.2 再给 USB 更多；读不到速率时按 USB2 保守处理。并分别显示 USB、2.4G/5G 速度；卡片会显示 USB 2.0/3.0 链路速率提示。v1.5.2 起卡片新增「切为主机 / 切为从机」按钮（需要 root 写 USB 角色节点），v1.5.3 起自动识别当前 USB 角色、没有 root 的设备只显示当前角色而不再显示切换按钮；切换会短暂断开 USB 1–2 秒，反向发送时先在当前主机端点切为从机，再到另一台点切为主机。接收端支持「停止接收」确认弹窗（保留并停止 / 不保留并停止 / 继续接收），停止时会通知发送端立即中止。
 
 ### 电脑备份 / 恢复
 - 电脑端内置带 Basic 认证的 WebDAV 仓库；备份直接写入电脑指定目录的 `nbackup/<包名>/<时间戳>/`，不需要手机中转。

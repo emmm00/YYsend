@@ -683,6 +683,8 @@ private fun P2pCard() {
 
 @Composable
 private fun UsbHostCard() {
+    var askRole by remember { mutableStateOf(false) }
+    val role = UsbAdbHost.currentRole()
     Column(
         Modifier
             .fillMaxWidth()
@@ -726,7 +728,7 @@ private fun UsbHostCard() {
         )
         if (Engine.usbPeer == null && !UsbAdbHost.connected && UsbAdbHost.deviceUsbConnected) {
             Text(
-                "本机当前是 USB 从机（对方是主机）：USB 直连只能由主机端发起发送。若要从本机发送，请在手机的 OTG/USB 设置里把 USB 控制切到本机（或换 OTG 转接头）后重新连接；否则本次只能走 WiFi / P2P。",
+                "本机当前是 USB 从机（对方是主机）：USB 直连只能由主机端发起发送。若要从本机发送，可点下方「切为主机」（需 root），或在手机的 OTG/USB 设置里把 USB 控制切到本机（或换 OTG 转接头）后重新连接；否则本次只能走 WiFi / P2P。",
                 fontSize = 12.sp, color = Color(0xFFFFC04A), modifier = Modifier.padding(top = 6.dp),
             )
         }
@@ -743,6 +745,82 @@ private fun UsbHostCard() {
                 color = if (UsbAdbHost.usbSpeedMbps in 1..480) Color(0xFFFFC04A) else FishColors.textMute,
                 modifier = Modifier.padding(top = 4.dp),
             )
+        }
+        // 软件切换 USB 主/从机（需 root；无 root 会给出明确提示）
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                when (role) {
+                    "host" -> "当前 USB 角色：主机"
+                    "device" -> "当前 USB 角色：从机"
+                    else -> "当前 USB 角色：未连接 / 未知"
+                } + if (UsbAdbHost.roleSupported == false) "（切换需要 root）" else "",
+                fontSize = 12.sp, color = FishColors.textMute,
+                modifier = Modifier.weight(1f),
+            )
+            if (UsbAdbHost.roleSupported == true) {
+                PillButton(
+                    if (UsbAdbHost.roleBusy) "切换中…"
+                    else if (role == "host") "切为从机" else "切为主机",
+                    enabled = !UsbAdbHost.roleBusy,
+                ) { askRole = true }
+            }
+        }
+        if (UsbAdbHost.roleSupported == null) {
+            Text(
+                "正在检测 USB 主从切换能力…", fontSize = 11.5.sp, color = FishColors.textFaint,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        } else if (UsbAdbHost.roleSupported == false) {
+            Text(
+                "当前设备未检测到 root，不能用软件按钮切换 USB 主从机；请继续使用系统 OTG/USB 设置或 OTG 转接头。",
+                fontSize = 11.5.sp, color = FishColors.textFaint, modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        if (UsbAdbHost.roleMessage.isNotBlank()) {
+            Text(
+                UsbAdbHost.roleMessage, fontSize = 12.sp, color = Color(0xFFFFC04A),
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        Text(
+            "切换说明：USB 主机负责发起发送；切换角色会短暂断开当前 USB 连接（约 1–2 秒）。若要把发送方向反过来，先在当前主机端点「切为从机」，再到另一台设备点「切为主机」。没有 root 的一端无法在 App 内切换。部分机型不支持软件切换，或切换后需要重新插拔数据线。",
+            fontSize = 11.5.sp, color = FishColors.textFaint, modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+    if (askRole) {
+        Dialog(onDismissRequest = { askRole = false }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(FishColors.bgMid).border(1.dp, FishColors.stroke, RoundedCornerShape(20.dp))
+                    .padding(18.dp)
+            ) {
+                Text(
+                    if (role == "host") "切换为 USB 从机？" else "切换为 USB 主机？",
+                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = FishColors.textHi,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (role == "host")
+                        "本机现在负责发起 USB 直连，切换为从机后当前 USB 连接会断开约 1–2 秒。\n如果要把发送方向反过来：请在本机切换后，到对方设备点「切为主机」。"
+                    else "本机现在是从机，切换为主机后会尝试连接对方并发起 USB 直连。\n如果对方当前也是主机，请先在对方设备点「切为从机」；对方没有 root 时无法在 App 内切换，只能使用系统 OTG 设置或继续由对方当主机。",
+                    fontSize = 13.sp, color = FishColors.textMute, lineHeight = 19.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    PillButton(
+                        if (role == "host") "切为从机" else "切为主机",
+                        primary = true, enabled = !UsbAdbHost.roleBusy,
+                    ) {
+                        askRole = false
+                        UsbAdbHost.switchUsbRole()
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    PillButton("取消") { askRole = false }
+                }
+            }
         }
     }
 }

@@ -30,6 +30,9 @@ object Proto {
     // 接收端是否保留源文件修改时间。setLastModified 要额外一次 open+utimes，
     // 2 万小文件实测吃掉 0.7~1.6 秒，追求极限速度时发送端可以不置这一位。
     const val FLAG_KEEP_MTIME = 8
+    // 发送端声明：接收端可以定期回传真实的接收进度（T_PROGRESS），
+    // 让发送端的实时速度/进度与接收端一致。旧接收端会忽略这个未知标志位。
+    const val FLAG_PROGRESS = 16
 
     const val ACK_OK = 0
     const val ACK_BUSY = 1
@@ -46,6 +49,7 @@ object Proto {
     const val T_PING: Byte = 9
     const val T_PONG: Byte = 10
     const val T_CANCEL: Byte = 11
+    const val T_PROGRESS: Byte = 12
 
     const val D_LAST = 1
 }

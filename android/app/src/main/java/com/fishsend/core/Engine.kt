@@ -547,9 +547,20 @@ object Engine {
                     if (x.isNotEmpty() && (x == nm || x.contains(nm) || nm.contains(x))) addrs.addAll(p.addrs)
                 }
             }
+            // P2P 可用时不再同时带校园网/路由器 wlan 地址：两者共用同一颗 WiFi 芯片，
+            // 实测 USB + P2P(192.168.49.x) + wlan(10.x) 平均 85 MB/s，反而低于纯 P2P 的 104–105 MB/s。
+            // 保留 USB + P2P；只有没有 P2P 地址时才用 wlan 作为 WiFi 轨。
+            val uniq = addrs.distinct()
+            fun hostOf(a: String) = a.substringBefore(':')
+            val hasP2p = uniq.any { hostOf(it).startsWith("192.168.49.") }
+            val selected = if (hasP2p) {
+                uniq.filter { val h = hostOf(it); h == "127.0.0.1" || h == "localhost" || h.startsWith("192.168.49.") }
+            } else {
+                uniq
+            }
             val combined = Peer(
                 Announce(usb.announce.name, usb.announce.type, usb.announce.port, usb.announce.id),
-                usb.addr, usb.ip, usb.lastSeen, addrs.distinct(),
+                usb.addr, usb.ip, usb.lastSeen, selected,
             )
             out.add(combined)
         } else {
@@ -843,6 +854,9 @@ object Engine {
                     job.wifi24SpeedBps = st.wifi24SpeedBps; job.wifi5SpeedBps = st.wifi5SpeedBps
                 })
             job.avgMBps = res.avgMBps; job.elapsedMs = res.elapsedNs / 1_000_000
+            // 显示收尾到 100%；实时进度由接收端回传，结束瞬间可能还差最后几百 ms 的消息。
+            job.sentBytes = total
+            job.doneFiles = res.files
             job.state = JobState.DONE
             History.add(HistEntry(
                 kind = "send", peer = job.peerName, addr = addr, rootName = rootName,

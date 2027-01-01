@@ -213,7 +213,8 @@ class Receiver(private val opts: ReceiveOptions) {
                         return
                     }
                     val ns = RecvSession(idHex)
-                    ns.flags = hs.flags and (Proto.FLAG_CRC or Proto.FLAG_XXHASH or Proto.FLAG_RESUME or Proto.FLAG_KEEP_MTIME)
+                    ns.flags = hs.flags and (Proto.FLAG_CRC or Proto.FLAG_XXHASH or Proto.FLAG_RESUME or
+                        Proto.FLAG_KEEP_MTIME or Proto.FLAG_PROGRESS)
                     ns.chunk = opts.chunkSize
                     ns.inline = opts.maxInline
                     ns.peerName = hs.name
@@ -534,7 +535,21 @@ class Receiver(private val opts: ReceiveOptions) {
             // invoke 之前再确认一次：onCancel/onSessionDone 可能刚刚推完终态，
             // 这条迟到的 receiving 会把「已中断」覆盖回「正在接收」。
             if (s.stopProgress.get()) return
+            if (s.flags and Proto.FLAG_PROGRESS != 0) {
+                sendProgress(s, rb, s.doneFiles.get(), ub, b24, b5)
+            }
             opts.progress?.invoke(SendStats("receiving", man?.totalSize ?: 0, rb, man?.fileCount ?: 0, s.doneFiles.get().toInt(), speed, (now - s.start) / 1_000_000, s.peerName, usbSpeed, wifiSpeed, speed24, speed5))
+        }
+    }
+
+    /** 把接收端真实累计进度回传给发送端（仅当发送端声明了 FLAG_PROGRESS）。 */
+    private fun sendProgress(s: RecvSession, total: Long, done: Long, usb: Long, b24: Long, b5: Long) {
+        val bb = ByteBuffer.allocate(40).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bb.putLong(total); bb.putLong(done); bb.putLong(usb); bb.putLong(b24); bb.putLong(b5)
+        val fr = frame(Proto.T_PROGRESS, bb.array())
+        val writers = synchronized(s.laneLock) { s.laneWriters.toList() }
+        for (w in writers) {
+            try { w(fr); return } catch (_: Exception) {}
         }
     }
 
