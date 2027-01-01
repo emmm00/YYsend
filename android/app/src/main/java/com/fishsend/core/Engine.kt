@@ -12,6 +12,7 @@ import com.fishsend.discovery.Announce
 import com.fishsend.discovery.Discovery
 import com.fishsend.discovery.P2pShare
 import com.fishsend.discovery.Peer
+import com.fishsend.adb.UsbAdbHost
 import com.fishsend.proto.Proto
 import com.fishsend.transfer.ReceiveOptions
 import com.fishsend.transfer.Receiver
@@ -151,6 +152,8 @@ object Engine {
         DbgLog.init(ctx)
         // WiFi Direct（Android↔Android 直连）管理器；收到广播后才能搜索/建组。
         P2pShare.init(ctx)
+        // USB Host（C to C 直连）：监听 USB 插拔，对方开 USB 调试并授权后自动连 ADB。
+        UsbAdbHost.init(ctx)
     }
 
     fun saveSettings() {
@@ -245,9 +248,7 @@ object Engine {
         pollThread = Thread {
             while (running) {
                 try { Thread.sleep(1000) } catch (_: InterruptedException) { return@Thread }
-                val ps = (discovery?.peers() ?: emptyList()).toMutableList()
-                P2pShare.virtualPeer(recvPort)?.let { ps.add(it) }
-                peers.clear(); peers.addAll(ps)
+                peers.clear(); peers.addAll(mergedPeers())
                 refreshWifiInfo()
             }
         }.apply { isDaemon = true; start() }
@@ -517,9 +518,39 @@ object Engine {
     /** 刷新：立刻发一轮组播 + 广播 + 单播探测，别等 2 秒节拍。 */
     fun refreshPeers() {
         discovery?.refresh()
-        val ps = (discovery?.peers() ?: emptyList()).toMutableList()
-        P2pShare.virtualPeer(recvPort)?.let { ps.add(it) }
-        peers.clear(); peers.addAll(ps)
+        peers.clear(); peers.addAll(mergedPeers())
+    }
+
+    /**
+     * 合并虚拟 Peer：USB 直连（C to C）连上时，把它的本地 ADB 代理地址和同一台手机的
+     * P2P / 局域网地址合并到同一个 Peer 的 addrs 里，发送端就能同时走 USB 直连 + WiFi 多轨，
+     * 统计也会分别计入 USB 和 5G/2.4G。
+     */
+    private fun mergedPeers(): List<Peer> {
+        val base = discovery?.peers() ?: emptyList()
+        val out = ArrayList<Peer>(base)
+        val p2p = P2pShare.virtualPeer(recvPort)
+        val usb = UsbAdbHost.virtualPeer()
+        if (usb != null) {
+            val addrs = ArrayList<String>()
+            addrs.add(usb.addr)
+            p2p?.let { addrs.addAll(it.addrs) }
+            val nm = UsbAdbHost.deviceName.trim().lowercase()
+            if (nm.isNotEmpty()) {
+                for (p in base) {
+                    val x = p.announce.name.trim().lowercase()
+                    if (x.isNotEmpty() && (x == nm || x.contains(nm) || nm.contains(x))) addrs.addAll(p.addrs)
+                }
+            }
+            val combined = Peer(
+                Announce(usb.announce.name, usb.announce.type, usb.announce.port, usb.announce.id),
+                usb.addr, usb.ip, usb.lastSeen, addrs.distinct(),
+            )
+            out.add(combined)
+        } else {
+            p2p?.let { out.add(it) }
+        }
+        return out
     }
 
     /**
@@ -528,10 +559,11 @@ object Engine {
      * 只中断正在传的会话，监听还在 —— 别人想再发随时能连上。
      * 已收到的部分会保留续传位图，对端下次发同一个东西能接着传。
      */
-    fun stopReceiving() {
-        receiver?.abortAll()
+    fun stopReceiving(keep: Boolean = true) {
+        receiver?.abortAll(keep)
         recv.active = false
-        recv.summary = "已停止接收（已收的部分保留，可以续传）"
+        recv.summary = if (keep) "已停止接收（已保留已传部分，未完成的可续传）"
+        else "已停止接收（已删除本次接收的文件）"
         recv.speedBps = 0.0
         recv.usbSpeedBps = 0.0
         recv.wifiSpeedBps = 0.0
@@ -715,6 +747,23 @@ object Engine {
                     val outFile = java.io.File(stageDir, safeName)
                     val src = it.openChannel()
                     curChannel = src
+                    // 能随机读且大小对得上的来源直接发，不再复制一份缓存；
+                    // 只有管道/不可 seek 的 content://（云相册、部分网盘）才需要先落到 cache。
+                    var direct = false
+                    try {
+                        val fullSize = runCatching { src.size() }.getOrDefault(-1L)
+                        if (it.size > 0 && fullSize == it.size) {
+                            val probe = java.nio.ByteBuffer.allocate(1)
+                            val n = runCatching { src.read(probe, 0) }.getOrDefault(-1)
+                            if (n == 1 || (n == -1 && it.size == 0L)) direct = true
+                        }
+                    } catch (_: Exception) {}
+                    if (direct) {
+                        curChannel = null
+                        runCatching { src.close() }
+                        staged.add(it)
+                        return@forEachIndexed
+                    }
                     try {
                         java.io.FileOutputStream(outFile).channel.use { dst ->
                             val buf = java.nio.ByteBuffer.allocate(1 shl 20)
@@ -744,7 +793,7 @@ object Engine {
                 }
                 job.sentBytes = 0
                 job.rootName = rootName
-                DbgLog.i(appCtx, "sendContentUris staged: ${staged.size} files in ${stageDir.path}")
+                DbgLog.i(appCtx, "sendContentUris prepared: ${staged.size} files (cache ${stageDir.path})")
                 runSend(job, addr, rootName, staged, total)
             } catch (e: java.io.InterruptedIOException) {
                 job.state = JobState.CANCELED

@@ -89,6 +89,7 @@ import com.fishsend.core.JobState
 import com.fishsend.core.SendJob
 import com.fishsend.discovery.Peer
 import com.fishsend.discovery.P2pShare
+import com.fishsend.adb.UsbAdbHost
 import com.fishsend.transfer.SendItem
 import kotlinx.coroutines.delay
 import org.json.JSONObject
@@ -136,7 +137,7 @@ private class SendState {
     fun selectPeer(p: Peer) {
         targetAddr = p.addrs.joinToString(",")
         targetName = p.announce.name
-        targetIsP2p = p.announce.type == "p2p"
+        targetIsP2p = p.announce.type == "p2p" || p.announce.type == "usbhost"
     }
 
     fun clearPending() {
@@ -257,7 +258,11 @@ fun FlowBody(activity: ComponentActivity) {
 
     LaunchedEffect(key2) {
         when {
-            key2.isEmpty() -> if (xferKind == "recv") xferKind = ""
+            key2.isEmpty() -> {
+                // 一次传输结束后清掉“用户按过返回”的记录，否则下一次接收会一直不自动弹接收页。
+                if (xferKind == "recv") xferKind = ""
+                dismissed = ""
+            }
             key2 != dismissed -> xferKind = if (key2 == "recv") "recv" else "send"
         }
     }
@@ -369,6 +374,15 @@ private fun rememberP2pStarter(): () -> Unit {
 private fun ConnStatusStrip() {
     val startP2p = rememberP2pStarter()
     val usb = Engine.usbPeer != null
+    val usbDirectHost = UsbAdbHost.connected
+    val usbDirectDevice = UsbAdbHost.deviceUsbConnected
+    val usbLabel = when {
+        usb -> "USB·电脑"
+        usbDirectHost -> "USB 直连"
+        usbDirectDevice -> "USB 直连·设备端"
+        else -> "USB 未连接"
+    }
+    val usbOk = usb || usbDirectHost || usbDirectDevice
     val hotspot = Engine.hotspotDirect
     val p2p = P2pShare.connected
     val band = when (Engine.wifiBand) { "24" -> "2.4G"; "5" -> "5G"; "6" -> "6G"; else -> "" }
@@ -384,7 +398,7 @@ private fun ConnStatusStrip() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("连接状态", fontSize = 10.5.sp, color = FishColors.textFaint)
             Spacer(Modifier.width(8.dp))
-            LinkChip(if (usb) "USB·电脑 已连接" else "USB·电脑 未连接", usb)
+            LinkChip(usbLabel, usbOk)
             Spacer(Modifier.width(7.dp))
             LinkChip(wifiText, p2p || hotspot || band.isNotBlank())
         }
@@ -613,6 +627,10 @@ private fun P2pCard() {
             )
             Spacer(Modifier.width(8.dp))
             if (P2pShare.connected) {
+                if (P2pShare.isGroupOwner && P2pShare.peerIp.isBlank()) {
+                    PillButton("重新查找", primary = true) { P2pShare.rescanPeer() }
+                    Spacer(Modifier.width(8.dp))
+                }
                 PillButton("断开") { P2pShare.disconnect() }
             } else {
                 PillButton(if (P2pShare.searching) "搜索中…" else "搜索", primary = true,
@@ -624,7 +642,7 @@ private fun P2pCard() {
             fontSize = 12.sp, color = FishColors.textMute, modifier = Modifier.padding(top = 4.dp),
         )
         Text(
-            "USB 通道只支持电脑 ↔ 安卓（依赖电脑端 adb）；两台安卓之间请用这里的 WiFi Direct 或热点，C to C 数据线不会建立连接。",
+            "USB 通道：电脑 ↔ 安卓用「USB·电脑」隧道；两台安卓 C to C 请用下方「USB 直连（C to C）」卡片（对方需打开 USB 调试并点允许）。",
             fontSize = 12.sp, color = FishColors.textMute, modifier = Modifier.padding(top = 2.dp),
         )
         if (P2pShare.message.isNotBlank()) {
@@ -664,6 +682,66 @@ private fun P2pCard() {
 }
 
 @Composable
+private fun UsbHostCard() {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(FishColors.surface1)
+            .border(1.dp, FishColors.hairline, RoundedCornerShape(20.dp))
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("USB 直连（C to C）", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = FishColors.textHi)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                when {
+                    !UsbAdbHost.supported -> "设备不支持 USB Host"
+                    UsbAdbHost.connecting -> "连接中…"
+                    UsbAdbHost.connected -> "已连接"
+                    UsbAdbHost.adbDetected -> "检测到 ADB 设备"
+                    UsbAdbHost.attached -> "已插 USB，待开启调试"
+                    UsbAdbHost.deviceUsbConnected -> "本机已作为 USB 设备连接"
+                    else -> "一台当主机，另一台开 USB 调试"
+                },
+                fontSize = 12.5.sp,
+                color = if (UsbAdbHost.connected) FishColors.ac else FishColors.textMute,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            if (UsbAdbHost.connected) {
+                PillButton("断开") { UsbAdbHost.disconnect() }
+            } else {
+                PillButton(
+                    if (UsbAdbHost.connecting) "连接中…" else "重新检测",
+                    primary = true,
+                    enabled = UsbAdbHost.supported && !UsbAdbHost.connecting,
+                ) { UsbAdbHost.manualScan() }
+            }
+        }
+        Text(
+            "两台安卓用支持数据的 C to C 线连接：本机当 USB 主机，对方打开「开发者选项 → USB 调试」，连接后在对方手机弹窗点「允许 USB 调试」。USB 会作为一条高速通道；如果同时连着 WiFi Direct 或同一 WiFi，会自动把 USB + WiFi 组成多轨发送。",
+            fontSize = 12.sp, color = FishColors.textMute, modifier = Modifier.padding(top = 4.dp),
+        )
+        if (UsbAdbHost.message.isNotBlank()) {
+            Text(
+                UsbAdbHost.message, fontSize = 12.sp,
+                color = if (UsbAdbHost.connected) FishColors.ac else FishColors.textMute,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        if (UsbAdbHost.connected && UsbAdbHost.usbSpeedText.isNotBlank()) {
+            Text(
+                UsbAdbHost.usbSpeedText, fontSize = 12.sp,
+                color = if (UsbAdbHost.usbSpeedMbps in 1..480) Color(0xFFFFC04A) else FishColors.textMute,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun SendPane(activity: ComponentActivity) {
     val st = remember { SendState() }
     var showBrowser by remember { mutableStateOf(false) }
@@ -681,8 +759,8 @@ private fun SendPane(activity: ComponentActivity) {
 
     // P2P 一连上就强制切到 P2P 目标：client 直接用 groupOwnerIp；GO 等扫描出对端 IP 后自动选中。
     // GO 还没找到对端时先清空旧目标（很可能还是之前选中的电脑），绝不把文件误发到电脑。
-    LaunchedEffect(P2pShare.connected, P2pShare.peerIp, P2pShare.connectedName) {
-        if (P2pShare.connected) {
+    LaunchedEffect(P2pShare.connected, P2pShare.peerIp, P2pShare.connectedName, UsbAdbHost.connected) {
+        if (P2pShare.connected && !UsbAdbHost.connected) {
             if (P2pShare.peerIp.isNotBlank()) {
                 st.targetAddr = "${P2pShare.peerIp}:${com.fishsend.proto.Proto.DEFAULT_PORT}"
                 st.targetName = P2pShare.connectedName.ifBlank { "对方（P2P）" }
@@ -693,6 +771,24 @@ private fun SendPane(activity: ComponentActivity) {
                 st.targetName = ""
                 st.msg = "WiFi Direct 已连接，正在查找 P2P 对端…"
             }
+        }
+    }
+
+    // 用户是被踢到系统设置里授权的，回来不触发重组，必须 ON_RESUME 重算
+    // USB Host（C to C）连上后自动选中本地 ADB 代理 Peer；同样不拼电脑的 USB 隧道。
+    LaunchedEffect(UsbAdbHost.connected, UsbAdbHost.proxyPort, UsbAdbHost.deviceName, Engine.peers.size, P2pShare.peerIp) {
+        if (UsbAdbHost.connected && UsbAdbHost.proxyPort > 0) {
+            val p = Engine.peers.firstOrNull {
+                it.announce.type == "usbhost" && it.addrs.any { a -> a.startsWith("127.0.0.1:${UsbAdbHost.proxyPort}") }
+            }
+            if (p != null) {
+                st.selectPeer(p)
+            } else {
+                st.targetAddr = "127.0.0.1:${UsbAdbHost.proxyPort}"
+                st.targetName = UsbAdbHost.deviceName.ifBlank { "对方" } + "（USB 直连）"
+                st.targetIsP2p = true
+            }
+            st.msg = ""
         }
     }
 
@@ -750,6 +846,8 @@ private fun SendPane(activity: ComponentActivity) {
         DeviceCard(st)
         Spacer(Modifier.height(12.dp))
         P2pCard()
+        Spacer(Modifier.height(12.dp))
+        UsbHostCard()
         Spacer(Modifier.height(12.dp))
         SendCard(
             st = st,
@@ -984,9 +1082,12 @@ private fun DeviceCard(st: SendState) {
                     RiseIn(40 + i * 45) {
                         PeerRow(
                             name = p.announce.name,
-                            sub = if (p.announce.type == "p2p") "${p.addr} · WiFi Direct 直连"
-                            else "${p.addr} · ${p.announce.type}" +
-                                if (p.addrs.size > 1) " · ${p.addrs.size} 个 WiFi 地址（自动多轨）" else "",
+                            sub = when (p.announce.type) {
+                                "p2p" -> "${p.addr} · WiFi Direct 直连"
+                                "usbhost" -> "${p.addr} · USB 直连（C to C）"
+                                else -> "${p.addr} · ${p.announce.type}" +
+                                    if (p.addrs.size > 1) " · ${p.addrs.size} 个 WiFi 地址（自动多轨）" else ""
+                            },
                             icon = if (p.announce.type.contains("win")) FishIcon.Monitor else FishIcon.Phone,
                             selected = st.targetAddr.split(',', '+').any { it.trim() == p.addr },
                             accent = FishColors.ac,
@@ -1391,14 +1492,81 @@ private fun ItemRow(item: SendItem) {
 
 // ---------- 传输视图 ----------
 
+/** 分享内容先复制到本地缓存的阶段：不要伪装成传输进度显示 0 速度，也不要随后清零重播。 */
+@Composable
+private fun PrepareView(j: SendJob, onBack: () -> Unit) {
+    val total = j.totalBytes
+    val done = j.sentBytes
+    val frac = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
+    val shown by animateFloatAsState(frac, tween(180, easing = FastOutSlowInEasing), label = "prep")
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
+    ) {
+        Spacer(Modifier.height(4.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF121922), FishColors.surface1)))
+                .border(1.dp, FishColors.stroke, RoundedCornerShape(26.dp))
+                .padding(22.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.clip(CircleShape).background(InfoDim).padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PulseDot(Info, 7.dp)
+                    Spacer(Modifier.width(7.dp))
+                    Text("准备中", fontSize = 13.5.sp, color = Info, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.width(11.dp))
+                Text(
+                    j.rootName, fontSize = 15.sp, color = FishColors.textBase,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "返回", fontSize = 13.5.sp, color = FishColors.textBase,
+                    modifier = Modifier.clip(RoundedCornerShape(11.dp)).clickable { onBack() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Text("正在准备分享文件…", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = FishColors.textHi)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "先把分享内容复制到本地缓存，完成后自动开始发送；这一步还不是网络传输，真正的速度会在发送页显示。",
+                fontSize = 12.5.sp, color = FishColors.textMute, lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(FishColors.surface2)) {
+                Box(
+                    Modifier.fillMaxWidth(shown).fillMaxHeight().clip(CircleShape)
+                        .background(Brush.horizontalGradient(listOf(Info, Color(0xFF93C5FD))))
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "${(shown * 100).toInt()}%  ·  ${Engine.fmtMB(done)} / ${Engine.fmtMB(total)}",
+                fontSize = 13.5.sp, color = FishColors.textMute,
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
 @Composable
 private fun XferView(kind: String, onBack: () -> Unit) {
+    var askStop by remember { mutableStateOf(false) }
     val send = kind != "recv"
     val r = Engine.recv
     val j = if (send) {
         Engine.jobs.lastOrNull { it.state == JobState.SENDING || it.state == JobState.WALKING }
             ?: Engine.jobs.lastOrNull()
     } else null
+
+    if (send && j != null && j.state == JobState.WALKING) {
+        PrepareView(j, onBack)
+        return
+    }
 
     val active = if (send) {
         j != null && (j.state == JobState.SENDING || j.state == JobState.WALKING)
@@ -1417,9 +1585,9 @@ private fun XferView(kind: String, onBack: () -> Unit) {
     val accent = if (send) FishColors.ac else Info
 
     val speedMB by animateFloatAsState(
-        (speedBps / 1e6).toFloat(), tween(420, easing = FastOutSlowInEasing), label = "speed",
+        (speedBps / 1e6).toFloat(), tween(180, easing = FastOutSlowInEasing), label = "speed",
     )
-    val shownFrac by animateFloatAsState(frac, tween(320, easing = FastOutSlowInEasing), label = "frac")
+    val shownFrac by animateFloatAsState(frac, tween(180, easing = FastOutSlowInEasing), label = "frac")
 
     Column(
         Modifier
@@ -1567,7 +1735,7 @@ private fun XferView(kind: String, onBack: () -> Unit) {
                                 val id = j?.id
                                 if (id != null) Engine.cancelJob(id)
                             } else {
-                                Engine.stopReceiving()
+                                askStop = true
                             }
                         },
                     horizontalArrangement = Arrangement.Center,
@@ -1589,6 +1757,36 @@ private fun XferView(kind: String, onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+    if (!send && askStop) {
+        Dialog(onDismissRequest = { askStop = false }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(FishColors.bgMid).border(1.dp, FishColors.stroke, RoundedCornerShape(20.dp))
+                    .padding(18.dp)
+            ) {
+                Text("停止接收？", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = FishColors.textHi)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "是否保留已传输的文件？\n保留：已完成的文件留下，未完成的部分下次可以续传。\n不保留：删除本次接收的文件（包括已完成的）。",
+                    fontSize = 13.sp, color = FishColors.textMute, lineHeight = 19.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    PillButton("保留并停止", primary = true) {
+                        askStop = false
+                        Engine.stopReceiving(true)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    PillButton("不保留并停止") {
+                        askStop = false
+                        Engine.stopReceiving(false)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    PillButton("继续接收") { askStop = false }
+                }
+            }
+        }
     }
 }
 

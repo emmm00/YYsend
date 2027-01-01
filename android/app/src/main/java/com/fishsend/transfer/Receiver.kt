@@ -43,6 +43,8 @@ private class RecvFile(val entry: FileEntry, val finalPath: String, val partPath
     var finalized = false
     var failed = false
     var persistAt = 0
+    // true 表示这个文件本次会话真正接收/写过；跳过已存在的文件保持 false，避免“不保留”时误删原文件。
+    var touched = false
 }
 
 private class RecvSession(val idHex: String) {
@@ -68,6 +70,10 @@ private class RecvSession(val idHex: String) {
     val stopProgress = AtomicBoolean(false)
     val laneLock = Any()
     var lanes = 0
+    // 每条 lane 的写函数与 socket：接收端用户点「停止接收」时要给发送端广播 T_ERROR 并立即断开，
+    // 否则发送端会继续往已取消的会话写数据，只能等 45 秒停滞看门狗才发现。
+    val laneWriters = ArrayList<(ByteArray) -> Unit>()
+    val laneSockets = ArrayList<Socket>()
 
     // 最后一次收到任何帧的时刻，用来判断会话是否已经僵死。
     // 光靠 lanes == 0 不够：中间有转发/代理时（比如 adb forward），发送端进程被杀
@@ -135,10 +141,32 @@ class Receiver(private val opts: ReceiveOptions) {
     // 它不会动已经在传的会话，那些会话要等 socket 超时才慢慢烂掉。
     // 这里走 onCancel 同一条路径 —— 立刻落盘续传位图、关文件句柄、摘会话、
     // 推 canceled 给 UI，所以用户下次还能接着传，已收的部分不白费。
-    fun abortAll() {
+    fun abortAll(keep: Boolean = true) {
         val cur = synchronized(sessLock) { sessions.values.toList() }
         for (s in cur) {
+            val writers: List<(ByteArray) -> Unit>
+            val socks: List<Socket>
+            synchronized(s.laneLock) {
+                writers = s.laneWriters.toList()
+                socks = s.laneSockets.toList()
+            }
+            val board = frame(Proto.T_ERROR, errPayload(7, "receiver stopped"))
+            for (w in writers) {
+                try { w(board) } catch (_: Exception) {}
+            }
             try { onCancel(s) } catch (_: Exception) {}
+            for (sock in socks) {
+                try { sock.close() } catch (_: Exception) {}
+            }
+            if (!keep) {
+                val files = synchronized(s.laneLock) { s.files.values.toList() }
+                for (f in files) {
+                    if (!f.touched) continue
+                    try { java.io.File(f.finalPath).delete() } catch (_: Exception) {}
+                    try { java.io.File(f.partPath).delete() } catch (_: Exception) {}
+                    try { java.io.File(f.metaPath).delete() } catch (_: Exception) {}
+                }
+            }
         }
     }
 
@@ -203,6 +231,10 @@ class Receiver(private val opts: ReceiveOptions) {
             val out = c.getOutputStream()
             val wlock = Any()
             fun write(b: ByteArray) { synchronized(wlock) { out.write(b); out.flush() } }
+            synchronized(sess.laneLock) {
+                sess.laneWriters.add { b -> write(b) }
+                sess.laneSockets.add(c)
+            }
             fun sendErr(code: Int, msg: String) { try { write(frame(Proto.T_ERROR, errPayload(code, msg))) } catch (_: Exception) {} }
             fun sendFileErr(fid: Long, code: Int, msg: String) { try { write(frame(Proto.T_FILE_ERR, fileErrPayload(fid, code, msg))) } catch (_: Exception) {} }
             // 来源地址是本机回环 = 走 adb 隧道（USB），否则是 WiFi。
@@ -293,6 +325,7 @@ class Receiver(private val opts: ReceiveOptions) {
                     done.add(e.id); f.finalized = true; s.doneFiles.incrementAndGet()
                     File(f.partPath).delete(); File(f.metaPath).delete(); continue
                 }
+                f.touched = true
                 if (e.size > s.inline && s.flags and Proto.FLAG_RESUME != 0) {
                     val mf = File(f.metaPath)
                     if (mf.exists()) {
@@ -482,7 +515,7 @@ class Receiver(private val opts: ReceiveOptions) {
         var last5 = 0L
         var lastT = s.start
         while (!s.stopProgress.get()) {
-            try { Thread.sleep(200) } catch (_: InterruptedException) { return }
+            try { Thread.sleep(150) } catch (_: InterruptedException) { return }
             // sleep 之后再查一次：取消/完成正好发生在睡眠期间时，这条 receiving
             // 会晚于 canceled/done 推给 UI，把状态卡又打回「正在接收」。
             if (s.stopProgress.get()) return

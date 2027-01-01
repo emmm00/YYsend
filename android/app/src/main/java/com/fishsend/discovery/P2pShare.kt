@@ -120,6 +120,8 @@ object P2pShare {
             receiver = r
         } catch (_: Exception) {}
         refreshOwnDevice()
+        // 应用重装/重启时 P2P 组可能已经存在，不会再有 CONNECTION_CHANGED 广播；主动查一次。
+        requestConnectionInfo()
     }
 
     @Suppress("DEPRECATION")
@@ -334,13 +336,20 @@ object P2pShare {
         }
         if (cands.isEmpty()) return
         val d = cands.minByOrNull { it.address } ?: return
-        val my = ownAddress.lowercase()
-        if (my.isEmpty()) {
-            refreshOwnDevice()
-            return
+        // 先按系统设备名（WiFi Direct 广播名）做先后裁决，ownAddress 为空也能自动选一端发起；
+        // 名字相同再用 P2P 地址兜底。地址/名字大的那台发起邀请，另一台等待，避免两端同时抢连接。
+        val myName = ownName.ifBlank { android.os.Build.MODEL }.lowercase()
+        val peerName = d.name.lowercase()
+        if (myName.isNotEmpty() && peerName.isNotEmpty() && myName != peerName) {
+            if (myName < peerName) return
+        } else {
+            val my = ownAddress.lowercase()
+            if (my.isEmpty()) {
+                refreshOwnDevice()
+                return
+            }
+            if (d.address.isNotBlank() && my <= d.address.lowercase()) return
         }
-        // 地址大的那台发起邀请，另一台等待；避免两边同时当 client 抢连接。
-        if (d.address.isNotBlank() && my <= d.address.lowercase()) return
         val now = System.currentTimeMillis()
         if (d.address == lastAutoConnectAddr && now - lastAutoConnectAt < 30_000L) return
         lastAutoConnectAddr = d.address
@@ -380,7 +389,7 @@ object P2pShare {
         searching = false
         autoMode = false
         isGroupOwner = info.isGroupOwner
-        groupOwnerIp = info.groupOwnerAddress?.hostAddress ?: ""
+        groupOwnerIp = info.groupOwnerAddress?.hostAddress ?: "192.168.49.1"
         val who = connectedName.ifBlank { "对方" }
         if (isGroupOwner) {
             peerIp = ""
@@ -393,14 +402,21 @@ object P2pShare {
     }
 
     /** GO 端找 client 的 IP：先读 arp 表，读不到就并行探 192.168.49.2-254:42990。 */
+    /** GO 端找不到对端时手动重新扫描。 */
+    fun rescanPeer() {
+        if (connected && isGroupOwner && peerIp.isBlank()) scanP2pClient()
+    }
+
     private fun scanP2pClient() {
         if (scanning) return
         scanning = true
         Thread {
             var found = ""
-            try {
-                val base = groupOwnerIp.substringBeforeLast('.', "192.168.49")
-                val port = 42990
+            val base = groupOwnerIp.substringBeforeLast('.', "192.168.49")
+            val port = 42990
+            var attempt = 0
+            while (attempt < 12 && found.isEmpty() && connected && isGroupOwner && peerIp.isEmpty()) {
+                attempt++
                 try {
                     val arp = File("/proc/net/arp")
                     if (arp.canRead()) {
@@ -413,33 +429,44 @@ object P2pShare {
                     }
                 } catch (_: Exception) {}
                 if (found.isEmpty()) {
-                    val pool = Executors.newFixedThreadPool(16)
-                    val latch = CountDownLatch(253)
-                    val hit = AtomicReference("")
-                    for (i in 2..254) {
-                        val ip = "$base.$i"
-                        pool.execute {
-                            try {
-                                if (hit.get().isEmpty() && probePort(ip, port)) hit.compareAndSet("", ip)
-                            } finally {
-                                latch.countDown()
+                    try {
+                        val pool = Executors.newFixedThreadPool(16)
+                        val latch = CountDownLatch(253)
+                        val hit = AtomicReference("")
+                        for (i in 2..254) {
+                            val ip = "$base.$i"
+                            pool.execute {
+                                try {
+                                    if (hit.get().isEmpty() && !Thread.currentThread().isInterrupted && probePort(ip, port)) {
+                                        hit.compareAndSet("", ip)
+                                    }
+                                } finally {
+                                    latch.countDown()
+                                }
                             }
                         }
-                    }
-                    latch.await(4, TimeUnit.SECONDS)
-                    pool.shutdownNow()
-                    if (hit.get().isNotEmpty()) found = hit.get()
+                        latch.await(4, TimeUnit.SECONDS)
+                        pool.shutdownNow()
+                        if (hit.get().isNotEmpty()) found = hit.get()
+                    } catch (_: Exception) {}
                 }
-            } catch (_: Exception) {}
+                if (found.isEmpty() && attempt < 12) {
+                    try {
+                        Thread.sleep(1500L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }
             val ip = found
             handler.post {
                 scanning = false
                 if (connected && isGroupOwner) {
                     if (ip.isNotEmpty()) {
                         peerIp = ip
-                        message = "已连接 P2P 对端：已自动选中「对方（P2P 直连）」，选内容点发送即可。"
-                    } else {
-                        message = "已建立 WiFi Direct 直连，但没找到对方的 YYsend（对方需打开 YYsend 并保持前台）。"
+                        message = "已连接到 P2P 对端（$ip）：已自动选中「对方（P2P 直连）」，选内容点发送即可。"
+                    } else if (peerIp.isEmpty()) {
+                        message = "已建立 WiFi Direct 直连，但没找到对方的 YYsend（对方需打开 YYsend 并保持前台）。可点「重新查找」。"
                     }
                 }
             }

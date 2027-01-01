@@ -542,7 +542,7 @@ object Sender {
                 var last5 = 0L
                 var lastT = start
                 while (!stopProgress.get() && !stopped()) {
-                    try { Thread.sleep(200) } catch (_: InterruptedException) { return@Thread }
+            try { Thread.sleep(150) } catch (_: InterruptedException) { return@Thread }
                     val now = System.nanoTime()
                     val sb = sentBytes.get()
                     val ub = usbBytes.get()

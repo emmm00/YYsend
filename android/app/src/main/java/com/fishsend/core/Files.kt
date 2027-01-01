@@ -38,7 +38,7 @@ object Files {
             out.add(SendItem(rel, size, mtime, false) {
                 val pfd = ctx.contentResolver.openFileDescriptor(uri, "r")
                     ?: throw IllegalStateException("cannot open $uri")
-                FileInputStream(pfd.fileDescriptor).channel
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).channel
             })
         }
     }
@@ -276,7 +276,9 @@ object Files {
             items.add(SendItem(rel, size, mtime, false) {
                 val pfd = ctx.contentResolver.openFileDescriptor(uri, "r")
                     ?: throw IllegalStateException("cannot open $uri")
-                FileInputStream(pfd.fileDescriptor).channel
+                // 必须用 AutoCloseInputStream 持有 pfd：只取 pfd.fileDescriptor 建 FileInputStream
+                // 时 PFD 会被 GC finalize 提前关闭 fd，传大文件中途报 Bad file descriptor。
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).channel
             })
         }
         if (items.isEmpty()) throw IllegalArgumentException("没有可读的分享内容")
