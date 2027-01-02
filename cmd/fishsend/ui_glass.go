@@ -481,6 +481,10 @@ svg{display:block}
 @media (max-width:920px){
   #main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(190px,36%) minmax(0,1fr)}
   #paneDevices{border-right:0;border-bottom:1px solid var(--line)}
+  #linkbar{flex-wrap:wrap;align-items:flex-start}
+  .lchip{white-space:normal;height:auto;min-height:25px;line-height:1.4;padding:4px 10px}
+  #paneSend{overflow-y:auto}
+  #paneSend .dropzone{flex:none;min-height:150px}
   .xstats{grid-template-columns:repeat(3,minmax(0,1fr))}
   .xspeed b{font-size:60px}
 }
@@ -1468,6 +1472,42 @@ function bind(){
     dragging = false;
     post({cmd:'dragend'});
   });
+
+  // 窗口边缘缩放：WebView2 铺满整个窗口，鼠标在边缘按下的是页面。
+  // 页面检测到窗口边缘/四角后通知宿主，由宿主发起系统原生缩放循环（不留任何边框/白边）。
+  var EDGE = 6;
+  function edgeAt(e){
+    var x = e.clientX, y = e.clientY, w = window.innerWidth, h = window.innerHeight;
+    var l = x < EDGE, r = x > w - EDGE, t = y < EDGE, b = y > h - EDGE;
+    if(t && l){ return 'top-left'; }
+    if(t && r){ return 'top-right'; }
+    if(b && l){ return 'bottom-left'; }
+    if(b && r){ return 'bottom-right'; }
+    if(l){ return 'left'; }
+    if(r){ return 'right'; }
+    if(t){ return 'top'; }
+    if(b){ return 'bottom'; }
+    return '';
+  }
+  var edgeCursor = {
+    left:'ew-resize', right:'ew-resize', top:'ns-resize', bottom:'ns-resize',
+    'top-left':'nwse-resize', 'top-right':'nesw-resize',
+    'bottom-left':'nesw-resize', 'bottom-right':'nwse-resize'
+  };
+  window.addEventListener('mousemove', function(e){
+    if(dragging){ return; }
+    var ed = edgeAt(e);
+    document.documentElement.style.cursor = ed ? edgeCursor[ed] : '';
+    document.body.style.cursor = ed ? edgeCursor[ed] : '';
+  }, true);
+  window.addEventListener('mousedown', function(e){
+    if(e.button !== 0){ return; }
+    var ed = edgeAt(e);
+    if(!ed){ return; }
+    post({cmd:'resize', arg:ed});
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 
   // 侧栏 / 备份页上下文按钮
   function backupActive(){ var bp = $('backupPage'); return !!(bp && bp.classList.contains('on')); }

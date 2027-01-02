@@ -7,11 +7,11 @@ YYsend 是一个开源的小工具组合：电脑端（Go + WebView2，单文件
 ![PC 电脑备份界面](docs/screenshots/pc-backup-list.png)
 ![Android 手机端备份进度](docs/screenshots/android-backup-progress.png)
 
-## 直接下载（最新版 v1.5.3）
+## 直接下载（最新版 v1.5.4）
 
-- Windows 电脑端：[YYsend.exe](https://github.com/emmm00/YYsend/releases/download/v1.5.3/YYsend.exe)
-- Android 手机端：[YYsend.apk](https://github.com/emmm00/YYsend/releases/download/v1.5.3/YYsend.apk)
-- 使用说明：[YYsend-user-guide.txt](https://github.com/emmm00/YYsend/releases/download/v1.5.3/YYsend-user-guide.txt)
+- Windows 电脑端：[YYsend.exe](https://github.com/emmm00/YYsend/releases/download/v1.5.4/YYsend.exe)
+- Android 手机端：[YYsend.apk](https://github.com/emmm00/YYsend/releases/download/v1.5.4/YYsend.apk)
+- 使用说明：[YYsend-user-guide.txt](https://github.com/emmm00/YYsend/releases/download/v1.5.4/YYsend-user-guide.txt)
 
 所有版本见 [Releases](https://github.com/emmm00/YYsend/releases)。
 ## 功能特性
@@ -21,6 +21,7 @@ YYsend 是一个开源的小工具组合：电脑端（Go + WebView2，单文件
 - **多轨并发**：WiFi 2.4G / 5G / USB 等多端点同时拆流传输，动态建连、失败自动剔除；USB 线 + `adb reverse` 走 127.0.0.1 回环高速通道。
 - **平稳的速度曲线**：发送/接收速度用约 1 秒滑动窗口统计，不再因为大块计数出现「111 MB/s → 0 → 111 MB/s」的锯齿；平均速度与实时速度、曲线一致。
 - **两端实时数据一致**：v1.5.3 起新接收端每 150ms 把真实接收字节、完成文件数和 USB/2.4G/5G 分流进度回传给发送端（`FLAG_PROGRESS` + `T_PROGRESS`），发送端实时数字直接采用接收端口径；旧版对端不支持时自动回退发送端本地统计。
+- **PC 窗口高 DPI 与缩放**：v1.5.4 起窗口初始/最小尺寸按显示器 DPI 缩放（1280×860 DIP、最小 940×620 DIP），在 150%/200% 缩放的高分屏上不再挤成小窗；无边框窗口支持用鼠标拖动四边/四角调整大小，WebView2 铺满窗口、没有额外白边，最大化自动铺满；窄窗口状态条自动换行。
 - 断点续传、CRC32 / XXHash64 校验、大文件多连接条带化并行、海量小文件零往返流水线（协议细节见 [PROTOCOL.md](PROTOCOL.md)）。
 - 安卓分享发送：其他 App 分享文件到 YYsend，可随机读的来源直接发送；只有一次性/管道型等不可 seek 的 `content://` 才先落到缓存；45 秒无进展自动中止，避免“第一次卡住、取消后才成功”。
 - 安卓接收目录默认 `Download/yysend`（公共下载目录，文件管理器直接可见），首次启动引导授予「所有文件访问」权限。

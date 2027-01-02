@@ -357,6 +357,9 @@ func runWebViewGUI(a *app, url string, dataDir string) bool {
 
 	// 圆角 + 亚克力背景（Win11 22H2+ 支持；失败不影响功能）
 	applyWindowChrome(hwnd)
+	// 初始尺寸按显示器 DPI 缩放：1280×860 是逻辑像素（DIP），在 150%/200% 缩放下
+	// 直接 CreateWindowEx 会被压成很小的 CSS 视口，直接把页面挤进单栏/裁切。
+	g.applyInitialSize()
 
 	// 接受拖放。注意光在这里注册不够：鼠标悬停命中的是盖住整个客户区的
 	// WebView2 子窗口，拖放会被它自己的 OLE drop target 吞掉。真正起作用的是
@@ -512,6 +515,40 @@ func (g *wvGUI) onMessage(msg string) {
 		}
 	case "close":
 		wvpSendMessageW.Call(g.hwnd, wmClose, 0, 0)
+	case "resize":
+		// 无边框窗口 + WebView2 铺满：页面检测到鼠标在窗口边缘/四角按下时发来。
+		// 不能用内缩子窗口留热区（会露出父窗口底色，出现白边），所以用系统原生缩放循环：
+		// 先把鼠标捕获交回宿主窗口，再以当前光标位置发 WM_NCLBUTTONDOWN(HTxxx)。
+		if g.isMaximized() {
+			return
+		}
+		var code uintptr
+		switch m.Arg {
+		case "left":
+			code = htLeft
+		case "right":
+			code = htRight
+		case "top":
+			code = htTop
+		case "bottom":
+			code = htBottom
+		case "top-left":
+			code = htTopLeft
+		case "top-right":
+			code = htTopR
+		case "bottom-left":
+			code = htBotLeft
+		case "bottom-right":
+			code = htBotR
+		default:
+			return
+		}
+		g.stopDrag()
+		var pt wvPoint
+		wvpGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		wvpReleaseCapture.Call()
+		lp := (uintptr(uint32(pt.X)) & 0xFFFF) | ((uintptr(uint32(pt.Y)) & 0xFFFF) << 16)
+		wvpSendMessageW.Call(g.hwnd, 0x00A1, code, lp) // WM_NCLBUTTONDOWN
 	case "diag":
 		// 页面回传的诊断。用 wvLog 而不是 log：windowsgui 子系统下没有控制台，
 		// log 包的输出谁也看不到，只有 wvLog 会落到 exe 旁的 fishsend-wv2.log。
@@ -902,13 +939,86 @@ func (g *wvGUI) isMaximized() bool {
 	return r != 0
 }
 
+// wvDpiFor 取窗口所在显示器的 DPI（96=100%，192=200%）。
+func wvDpiFor(hwnd uintptr) int32 {
+	if r, _, _ := wvpGetDpiForWindow.Call(hwnd); r != 0 {
+		return int32(r)
+	}
+	return 96
+}
+
+func (g *wvGUI) dpi() int32 { return wvDpiFor(g.hwnd) }
+
+// resizeBorder 是窗口边缘可拖动缩放的热区宽度（物理像素，随 DPI 缩放）。
+func (g *wvGUI) resizeBorder() int32 {
+	b := int32(6 * int64(g.dpi()) / 96)
+	if b < 6 {
+		b = 6
+	}
+	if b > 18 {
+		b = 18
+	}
+	return b
+}
+
+// applyInitialSize 把 1280×860 DIP 换算成物理像素，并限制在当前显示器工作区内
+// （裁到工作区时仍不低于 940×620 DIP 的最小可布局尺寸；屏幕本身更小时以工作区为准）。
+func (g *wvGUI) applyInitialSize() {
+	dpi := g.dpi()
+	if dpi <= 0 {
+		dpi = 96
+	}
+	var mi wvMonitorInfo
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	mon, _, _ := wvpMonitorFromWindow.Call(g.hwnd, 2) // MONITOR_DEFAULTTONEAREST
+	if mon != 0 {
+		wvpGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
+	}
+	workW, workH := mi.RcWork.w(), mi.RcWork.h()
+	if workW <= 0 || workH <= 0 {
+		return
+	}
+	scale := func(dip int32) int32 { return int32(int64(dip) * int64(dpi) / 96) }
+	w, h := scale(1280), scale(860)
+	margin := scale(20)
+	if maxW := workW - margin*2; maxW > 0 && w > maxW {
+		w = maxW
+	}
+	if maxH := workH - margin*2; maxH > 0 && h > maxH {
+		h = maxH
+	}
+	if minW := scale(940); w < minW {
+		w = minW
+	}
+	if minH := scale(620); h < minH {
+		h = minH
+	}
+	if w > workW {
+		w = workW
+	}
+	if h > workH {
+		h = workH
+	}
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	x := mi.RcWork.Left + (workW-w)/2
+	y := mi.RcWork.Top + (workH-h)/2
+	wvpSetWindowPos.Call(g.hwnd, 0, uintptr(x), uintptr(y), uintptr(w), uintptr(h), swpNoZOrder|swpNoActivate)
+	openLog("applyInitialSize dpi=%d work=%dx%d window=%dx%d", dpi, workW, workH, w, h)
+}
+
 func (g *wvGUI) evalJS(js string) {
 	if g.chromium != nil {
 		g.chromium.Eval(js)
 	}
 }
 
-// resizeWebView 把 WebView2 铺满客户区。
+// resizeWebView 把 WebView2 铺满整个客户区（窗口不能有可见边距）。
+// 边框缩放由页面边缘事件触发原生 WM_NCLBUTTONDOWN 缩放循环，见 onMessage 的 "resize"。
 func (g *wvGUI) resizeWebView() {
 	if g.chromium == nil {
 		return
@@ -961,8 +1071,9 @@ func wvWndProc(hwnd uintptr, msg uint32, wp uintptr, lp unsafe.Pointer) uintptr 
 		// 限制最小尺寸，太小了布局会挤坏
 		if lp != nil {
 			mmi := (*wvMinMaxInfo)(lp)
-			mmi.PtMinTrackSize.X = 940
-			mmi.PtMinTrackSize.Y = 620
+			dpi := wvDpiFor(hwnd)
+			mmi.PtMinTrackSize.X = int32(int64(940) * int64(dpi) / 96)
+			mmi.PtMinTrackSize.Y = int32(int64(620) * int64(dpi) / 96)
 		}
 		return 0
 
@@ -978,7 +1089,7 @@ func wvWndProc(hwnd uintptr, msg uint32, wp uintptr, lp unsafe.Pointer) uintptr 
 		sy := int32(int16((uintptr(lp) >> 16) & 0xFFFF))
 		var r wvRect
 		wvpGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
-		const b = 6 // 缩放热区宽度
+		b := g.resizeBorder()
 		l := sx < r.Left+b
 		rr := sx >= r.Right-b
 		t := sy < r.Top+b
